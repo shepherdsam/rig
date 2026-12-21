@@ -1,0 +1,257 @@
+#!/bin/sh
+# ollama-ctl: manual start, stop, restart and status for the local Ollama stack.
+# Runs both services with nohup and tracks them with pidfiles. Never calls
+# launchctl or Homebrew services, and never writes outside ~/.ollama.
+set -u
+
+SELF=$0
+while [ -L "$SELF" ]; do
+  link=$(readlink "$SELF")
+  case $link in
+    /*) SELF=$link ;;
+    *) SELF=$(dirname -- "$SELF")/$link ;;
+  esac
+done
+DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+OLLAMA_DIR="$HOME/.ollama"
+PRELOAD_SH="$OLLAMA_DIR/preload.sh"
+PRELOAD_LOG="$OLLAMA_DIR/preload.log"
+OLLAMA_PIDFILE="$OLLAMA_DIR/ollama.pid"
+OLLAMA_LOG="$OLLAMA_DIR/ollama.log"
+PROXY_PIDFILE="$OLLAMA_DIR/usage-proxy.pid"
+PROXY_LOG="$OLLAMA_DIR/usage-proxy.log"
+
+# name|pidfile|log|port|start_fn|check_fn|timeout_seconds
+ENTRIES="ollama|$OLLAMA_PIDFILE|$OLLAMA_LOG|11434|start_ollama|check_ollama|30
+usage-proxy|$PROXY_PIDFILE|$PROXY_LOG|11435|start_usage_proxy|check_usage_proxy|10"
+
+START_ORDER="ollama usage-proxy"
+STOP_ORDER="usage-proxy ollama"
+
+entry_for() {
+  printf '%s\n' "$ENTRIES" | while IFS='|' read -r n rest; do
+    [ "$n" = "$1" ] && printf '%s\n' "$n|$rest"
+  done
+}
+
+read_pid() {
+  [ -f "$1" ] || return 1
+  pid=$(tr -cd '0-9' < "$1")
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  printf '%s\n' "$pid"
+}
+
+port_pid() {
+  lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -n 1
+}
+
+is_launchd_child() {
+  ppid=$(ps -o ppid= -p "$1" 2>/dev/null | tr -cd '0-9')
+  [ "$ppid" = "1" ]
+}
+
+resolve_ollama() {
+  if [ -x /opt/homebrew/opt/ollama/bin/ollama ]; then
+    printf '%s\n' /opt/homebrew/opt/ollama/bin/ollama
+  else
+    command -v ollama
+  fi
+}
+
+resolve_node() {
+  n=$(command -v node 2>/dev/null || true)
+  if [ -z "$n" ] && [ -x /opt/homebrew/bin/node ]; then
+    n=/opt/homebrew/bin/node
+  fi
+  if [ -z "$n" ]; then
+    n=$(ls -1d "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | sort -V | tail -n 1 || true)
+  fi
+  printf '%s\n' "$n"
+}
+
+start_ollama() {
+  bin=$(resolve_ollama)
+  if [ -z "$bin" ]; then
+    echo "ollama: binary not found" >&2
+    return 1
+  fi
+  workdir=/opt/homebrew/var
+  [ -d "$workdir" ] || workdir="$HOME"
+  (
+    cd "$workdir" 2>/dev/null || cd "$HOME"
+    exec nohup env OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 "$bin" serve
+  ) >>"$OLLAMA_LOG" 2>&1 &
+  echo $! > "$OLLAMA_PIDFILE"
+}
+
+start_usage_proxy() {
+  node=$(resolve_node)
+  if [ -z "$node" ]; then
+    echo "usage-proxy: node not found" >&2
+    return 1
+  fi
+  nohup "$node" "$DIR/usage-proxy.mjs" >>"$PROXY_LOG" 2>&1 &
+  echo $! > "$PROXY_PIDFILE"
+}
+
+check_ollama() {
+  curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1
+}
+
+check_usage_proxy() {
+  read_pid "$1" >/dev/null || return 1
+  [ -n "$(port_pid "$2")" ]
+}
+
+launch_preload() {
+  [ -f "$PRELOAD_SH" ] || return 0
+  nohup sh "$PRELOAD_SH" >>"$PRELOAD_LOG" 2>&1 &
+}
+
+wait_healthy() {
+  name=$1
+  check_fn=$2
+  timeout=$3
+  log=$4
+  pidfile=$5
+  port=$6
+  i=0
+  while ! "$check_fn" "$pidfile" "$port"; do
+    if [ "$i" -ge "$timeout" ]; then
+      echo "$name: not healthy after ${timeout}s" >&2
+      if [ -f "$log" ]; then
+        tail -n 20 "$log" >&2
+      fi
+      return 1
+    fi
+    i=$((i + 1))
+    sleep 1
+  done
+  return 0
+}
+
+cmd_start() {
+  mkdir -p "$OLLAMA_DIR"
+  for name in $START_ORDER; do
+    line=$(entry_for "$name")
+    IFS='|' read -r name pidfile log port start_fn check_fn timeout <<EOF
+$line
+EOF
+    if pid=$(read_pid "$pidfile"); then
+      echo "$name: already running (pid $pid)"
+    else
+      owner=$(port_pid "$port")
+      if [ -n "$owner" ]; then
+        echo "$name: already running (untracked), pid $owner"
+      else
+        if ! "$start_fn"; then
+          echo "$name: failed to start" >&2
+          return 1
+        fi
+        spawned=$(tr -cd '0-9' < "$pidfile")
+        if ! wait_healthy "$name" "$check_fn" "$timeout" "$log" "$pidfile" "$port"; then
+          kill "$spawned" 2>/dev/null || true
+          rm -f "$pidfile"
+          return 1
+        fi
+        echo "$name: started (pid $spawned)"
+      fi
+    fi
+    if [ "$name" = "ollama" ]; then
+      launch_preload
+    fi
+  done
+  return 0
+}
+
+cmd_stop() {
+  for name in $STOP_ORDER; do
+    line=$(entry_for "$name")
+    IFS='|' read -r name pidfile log port start_fn check_fn timeout <<EOF
+$line
+EOF
+    pid=$(read_pid "$pidfile" || true)
+    source=pidfile
+    if [ -z "$pid" ]; then
+      pid=$(port_pid "$port")
+      source=port
+    fi
+    if [ -z "$pid" ]; then
+      rm -f "$pidfile"
+      echo "$name: not running"
+      continue
+    fi
+    if [ "$source" = "port" ] && is_launchd_child "$pid"; then
+      rm -f "$pidfile"
+      echo "$name: owned by launchd (pid $pid), leaving it alone"
+      continue
+    fi
+    kill "$pid" 2>/dev/null || true
+    i=0
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ "$i" -ge 10 ]; then
+        kill -9 "$pid" 2>/dev/null || true
+        break
+      fi
+      i=$((i + 1))
+      sleep 1
+    done
+    rm -f "$pidfile"
+    echo "$name: stopped (pid $pid)"
+  done
+  return 0
+}
+
+loaded_model_count() {
+  curl -s --max-time 2 http://127.0.0.1:11434/api/ps \
+    | grep -o '"name"[[:space:]]*:' \
+    | wc -l \
+    | tr -d ' '
+}
+
+cmd_status() {
+  for name in $START_ORDER; do
+    line=$(entry_for "$name")
+    IFS='|' read -r name pidfile log port start_fn check_fn timeout <<EOF
+$line
+EOF
+    pid=$(read_pid "$pidfile" || true)
+    untracked=""
+    if [ -z "$pid" ]; then
+      owner=$(port_pid "$port")
+      if [ -n "$owner" ]; then
+        pid=$owner
+        untracked="untracked"
+      fi
+    fi
+    if [ -n "$pid" ]; then
+      state=running
+      pidcol="pid $pid"
+    else
+      state=stopped
+      pidcol="pid -"
+    fi
+    extra="$untracked"
+    if [ "$name" = "ollama" ] && [ "$state" = "running" ]; then
+      extra="${extra:+$extra }models $(loaded_model_count)"
+    fi
+    if [ -n "$extra" ]; then
+      printf '%-12s %-8s %-10s %-24s %s\n' "$name" "$state" "$pidcol" "http://127.0.0.1:$port" "$extra"
+    else
+      printf '%-12s %-8s %-10s %-24s\n' "$name" "$state" "$pidcol" "http://127.0.0.1:$port"
+    fi
+  done
+  return 0
+}
+
+case "${1:-}" in
+  start) cmd_start ;;
+  stop) cmd_stop ;;
+  restart) cmd_stop && cmd_start ;;
+  status) cmd_status ;;
+  *)
+    echo "usage: ollama-ctl {start|stop|restart|status}" >&2
+    exit 2
+    ;;
+esac
