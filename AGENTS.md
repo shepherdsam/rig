@@ -17,7 +17,7 @@ SentinelOne quarantined this machine after an agent installed a login item, so f
 - `ollama-ctl start` starts Ollama 0.40.25, which listens on `127.0.0.1:11434` only. `ollama-ctl stop` leaves a launchd-owned process on 11434 alone so the old brew agent can be removed without killing the server.
 - One model is installed: `muse-glimmer-1.5:30b-nvfp4`. It is 19 GB and uses the MLX runner. Do not assume a second model exists.
 - `ollama-ctl start` launches `~/.ollama/preload.sh` in the background after ollama is up and logs to `~/.ollama/preload.log`, so the configured models stay resident. `preload.sh` posts `keep_alive: -1` for each name in its `MODELS` list. Edit `MODELS` in the script only. `keep_alive` must be a JSON number. A string `"-1"` fails with `time: missing unit in duration`.
-- Pi lists Ollama models dynamically. `~/.pi/agent/models.json` has no `ollama` entry and holds only the static `rapid-mlx` and `rec` providers. The extension is `~/.pi/agent/extensions/ollama.ts` and is auto-discovered. Verify with `pi --list-models ollama`.
+- Pi lists Ollama models dynamically. `~/.pi/agent/models.json` has no `ollama` entry and holds only the static `rapid-mlx` and `rec` providers. The extension is `extensions/ollama.ts` in this repo, loaded via the `extensions` entry in `~/.pi/agent/settings.json`. Verify with `pi --list-models ollama`.
 - The extension takes `id`/`name` and capabilities from `GET /api/tags`, thinking levels from `POST /api/show`, and `contextWindow` from `GET /api/ps` for a loaded model. For an unloaded model it falls back to 262144, the top video memory tier for 48 GiB or more. Glimmer's trained context is 1,048,576, but the runner uses 262144. Never advertise 1048576 to Pi. Ollama truncates prompts above the runner context.
 
 ## Rules of thumb
@@ -34,5 +34,5 @@ Ollama keeps no usage totals. It has no `/api/stats` endpoint and writes no toke
 
 - `usage-proxy.mjs` listens on 127.0.0.1:11435, forwards to 11434, and appends one JSON line per inference request to `~/.ollama/usage.jsonl`. Non-inference paths pass through unlogged. It injects `stream_options.include_usage` on streaming `/v1/*` requests so the final server-sent events chunk carries usage. Missing counts are `null`, never estimated.
 - `usage-report.mjs [hour|day] [--since <ISO>] [--model <name>]` buckets the log into requests, prompt/completion/total/cached tokens, and generation seconds.
-- `~/.pi/agent/extensions/ollama.ts` probes 11435 at startup and uses it when it answers. Otherwise it talks to 11434 directly. Run `ollama-ctl start` before Pi to have a session logged.
+- `extensions/ollama.ts` probes 11435 at startup and uses it when it answers. Otherwise it talks to 11434 directly. Run `ollama-ctl start` before Pi to have a session logged.
 - `ollama-ctl start|stop|status|restart` runs both services with `nohup` and tracks them with `~/.ollama/ollama.pid` and `~/.ollama/usage-proxy.pid`. Logs go to `~/.ollama/ollama.log` and `~/.ollama/usage-proxy.log`. `ollama-ctl start` also runs `preload.sh` so `MODELS` stay resident. Nothing is registered with launchd.

@@ -39,7 +39,7 @@ usage-proxy  running  pid 29733  http://127.0.0.1:11435
 Pi session
     |
     v
-~/.pi/agent/extensions/ollama.ts
+extensions/ollama.ts
     | probes 127.0.0.1:11435, uses it when it answers
     | /api/tags, /api/ps, /api/show build the model list
     v
@@ -64,6 +64,6 @@ The report prints one row per bucket with request count, prompt tokens, completi
 
 ## Pi
 
-Pi finds the provider through `~/.pi/agent/extensions/ollama.ts`. There is no `ollama` entry in `~/.pi/agent/models.json`. Check the catalog with `pi --list-models ollama`. Run `ollama-ctl start` before Pi so the proxy is up and turns are logged.
+Pi finds the provider through `extensions/ollama.ts`, loaded from the `extensions` entry in `~/.pi/agent/settings.json`. There is no `ollama` entry in `~/.pi/agent/models.json`. Check the catalog with `pi --list-models ollama`. Run `ollama-ctl start` before Pi so the proxy is up and turns are logged.
 
 Context length comes from `/api/ps` for a loaded model, then from `/api/show` capped at the 262144 top tier. Glimmer is trained for 1048576, but the runner uses 262144 and Ollama truncates prompts above that.
