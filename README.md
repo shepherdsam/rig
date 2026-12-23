@@ -1,6 +1,6 @@
 # Local Ollama setup
 
-Ollama server for Pi on this Mac. Both services start and stop by hand. Nothing starts at login.
+Ollama server for Pi. Both services start and stop by hand. Nothing starts at login.
 
 ## Install on a new Mac
 
@@ -10,7 +10,7 @@ cd ~/serv/ollama
 ./install.sh
 ```
 
-`install.sh` is idempotent and safe to rerun after a crash. It checks for macOS on Apple Silicon, warns when RAM or disk is below the recommended size, installs missing tools with Homebrew (brew, git, node, ollama), fast-forwards a clean git checkout, links `~/.local/bin/ollama-ctl` to the repo copy, adds `~/.local/bin` to PATH in `~/.zshrc`, writes `~/.ollama/ollama.env`, merges the Pi extension into `~/.pi/agent/settings.json` when that file exists, installs `~/.ollama/preload.sh` from the repo template unless you customized it, pulls `muse-glimmer-1.5:30b-nvfp4` when missing, starts the stack, waits for the model to load, and sends one chat request through the proxy. It never touches launchd, cron, login items, or the macOS firewall.
+`install.sh` is idempotent and safe to rerun after a crash. It checks for macOS on Apple Silicon, warns when disk space is below the recommended size, installs missing tools with Homebrew (brew, git, node, ollama), fast-forwards a clean git checkout, links `~/.local/bin/ollama-ctl` to the repo copy, adds `~/.local/bin` to PATH in `~/.zshrc`, writes `~/.ollama/ollama.env`, merges the Pi extension into `~/.pi/agent/settings.json` when that file exists, installs `~/.ollama/preload.sh` from the repo template unless you customized it, pulls `muse-glimmer-1.5:30b-nvfp4` when missing, starts the stack, waits for the model to load, and sends one chat request through the proxy. It never touches launchd, cron, login items, or the macOS firewall.
 
 ## Files
 
@@ -20,7 +20,7 @@ cd ~/serv/ollama
 - `preload.sh` is the template for `~/.ollama/preload.sh`. It keeps the models in `MODELS` resident.
 - `usage-report.mjs` buckets that log by hour or day.
 - `usage-chart.mjs` draws the same buckets as a terminal bar chart.
-- `AGENTS.md` holds the operator rules and the current state of the machine.
+- `AGENTS.md` holds the operator rules and the current state.
 
 ## Start and stop
 
@@ -33,7 +33,7 @@ ollama-ctl restart
 ollama-ctl status
 ```
 
-`start` runs Ollama with `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`. It waits for `127.0.0.1:11434` to answer, starts the proxy, and runs `~/.ollama/preload.sh` in the background so every model in `MODELS` stays resident. `stop` stops the proxy first, then Ollama. `status` prints one line per service and the count of loaded models.
+`start` starts Ollama with the tuning from `~/.ollama/ollama.env` (see Configuration below). It waits for `127.0.0.1:11434` to answer, starts the proxy, and runs `~/.ollama/preload.sh` in the background so every model in `MODELS` stays resident. `stop` stops the proxy first, then Ollama. `status` prints one line per service and the count of loaded models.
 
 `start` and `stop` are idempotent. A service that is already running is left alone; a service that is not running reports `not running`. Both return status 0.
 
@@ -46,6 +46,23 @@ ollama       running  pid 29573  http://127.0.0.1:11434   models 1
 usage-proxy  running  pid 29733  http://0.0.0.0:11435
 LAN URL: http://192.168.1.20:11435
 ```
+
+## Configuration
+
+All tuning lives in `~/.ollama/ollama.env`, which `ollama-ctl` reads on each run. A variable already set in the shell wins over the file, so a one-off override is just `OLLAMA_CONTEXT_LENGTH=65536 ollama-ctl restart`. `install.sh` seeds the defaults below on a new install and only adds missing keys on reruns, so edits are preserved.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `OLLAMA_CONTEXT_LENGTH` | `131072` | Server-wide default context window, and the `num_ctx` `preload.sh` loads models with. Unset it (remove the line) to let Ollama pick its own default. |
+| `OLLAMA_FLASH_ATTENTION` | `1` | Passed to `ollama serve`. Set to `0` to disable. |
+| `OLLAMA_KV_CACHE_TYPE` | `q8_0` | Passed to `ollama serve`. Ollama accepts `f32`, `f16`, `q8_0`, `q4_0`, and others. |
+| `USAGE_PROXY_HOST` | `0.0.0.0` (set by install) | Proxy bind address. `127.0.0.1` for loopback only. |
+| `USAGE_PROXY_PORT` | `11435` | Proxy listen port. |
+| `USAGE_PROXY_UPSTREAM` | `http://127.0.0.1:11434` | Where the proxy forwards. |
+
+Changing any of these needs `ollama-ctl restart`. The context window only takes effect when the model (re)loads, and `start` runs `preload.sh`, so a restart is enough. To change just the context for one model, send `num_ctx` in the request instead; Ollama reloads that model at the new window.
+
+Pi reads the context window from `/api/ps` for a loaded model, so it follows whatever `OLLAMA_CONTEXT_LENGTH` set. Before any model is loaded, the Pi extension uses `OLLAMA_CONTEXT_LENGTH` from the Pi process environment if set, and otherwise a conservative 32768, since the server default is not knowable from the API.
 
 ## LAN sharing
 
@@ -114,4 +131,4 @@ OLLAMA_BASE_URL=http://192.168.86.46:11435 pi
 
 It applies to both the model catalog (`/api/*`) and inference (`/v1`), and overrides the local probe, so a local proxy is not consulted. A trailing `/v1` or trailing slash is accepted and stripped. The value is read once when Pi loads the extension, so restart Pi after changing it. With the variable unset or empty, the probe and fallback above are unchanged.
 
-Context length comes from `/api/ps` for a loaded model, then from `/api/show` capped at the 262144 top tier. Glimmer is trained for 1048576, but the runner uses 262144 and Ollama truncates prompts above that.
+Context length comes from `/api/ps` for a loaded model. When no model is loaded, the extension uses `OLLAMA_CONTEXT_LENGTH` from the Pi process environment if set, and otherwise falls back to 32768. The model's trained context (1048576 for Glimmer) is never advertised: Ollama truncates prompts above the window the runner reserved.

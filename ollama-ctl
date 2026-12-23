@@ -133,11 +133,25 @@ start_ollama() {
     echo "ollama: binary not found" >&2
     return 1
   fi
+  # Server tuning comes from ollama.env (or the shell, which wins). Defaults
+  # keep flash attention and the q8 KV cache on; an unset OLLAMA_CONTEXT_LENGTH
+  # leaves the server default alone so Ollama picks its own context window.
+  if [ -n "${OLLAMA_CONTEXT_LENGTH:-}" ]; then
+    case "$OLLAMA_CONTEXT_LENGTH" in
+      *[!0-9]*) echo "ollama: OLLAMA_CONTEXT_LENGTH must be a positive integer" >&2; return 1 ;;
+    esac
+  fi
+  set --
+  set -- "$@" "OLLAMA_FLASH_ATTENTION=${OLLAMA_FLASH_ATTENTION:-1}"
+  set -- "$@" "OLLAMA_KV_CACHE_TYPE=${OLLAMA_KV_CACHE_TYPE:-q8_0}"
+  if [ -n "${OLLAMA_CONTEXT_LENGTH:-}" ]; then
+    set -- "$@" "OLLAMA_CONTEXT_LENGTH=$OLLAMA_CONTEXT_LENGTH"
+  fi
   workdir=/opt/homebrew/var
   [ -d "$workdir" ] || workdir="$HOME"
   (
     cd "$workdir" 2>/dev/null || cd "$HOME"
-    exec nohup env OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0 "$bin" serve
+    exec nohup env "$@" "$bin" serve
   ) >>"$OLLAMA_LOG" 2>&1 &
   echo $! > "$OLLAMA_PIDFILE"
 }
@@ -164,7 +178,13 @@ check_usage_proxy() {
 
 launch_preload() {
   [ -f "$PRELOAD_SH" ] || return 0
-  nohup sh "$PRELOAD_SH" >>"$PRELOAD_LOG" 2>&1 &
+  # Pass a shell-set context length through; a persisted one is read by
+  # preload.sh itself from ollama.env.
+  if [ -n "${OLLAMA_CONTEXT_LENGTH:-}" ]; then
+    nohup env OLLAMA_CONTEXT_LENGTH="$OLLAMA_CONTEXT_LENGTH" sh "$PRELOAD_SH" >>"$PRELOAD_LOG" 2>&1 &
+  else
+    nohup sh "$PRELOAD_SH" >>"$PRELOAD_LOG" 2>&1 &
+  fi
 }
 
 wait_healthy() {

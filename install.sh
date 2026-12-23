@@ -38,11 +38,6 @@ preflight() {
   arch=$(uname -m)
   [ "$arch" = "arm64" ] || die "Apple Silicon (arm64) is required (found $arch)"
 
-  mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
-  if ! awk -v m="$mem_bytes" 'BEGIN { exit !(m >= 48 * 1024 * 1024 * 1024) }'; then
-    warn "less than 48 GiB RAM detected; the default model expects 48 GiB or more"
-  fi
-
   avail_kb=$(df -k "$HOME" | awk 'NR == 2 { print $4 }')
   if ! awk -v a="$avail_kb" 'BEGIN { exit !(a >= 30 * 1024 * 1024) }'; then
     warn "less than 30 GiB free on $HOME; the default model needs about 19 GB"
@@ -145,33 +140,42 @@ has_env_key() {
 configure_env_file() {
   mkdir -p "$OLLAMA_DIR"
   if [ ! -f "$ENV_FILE" ]; then
-    printf 'USAGE_PROXY_HOST=0.0.0.0\n' > "$ENV_FILE"
-    echo "wrote $ENV_FILE (USAGE_PROXY_HOST=0.0.0.0)"
+    printf 'USAGE_PROXY_HOST=0.0.0.0\nOLLAMA_CONTEXT_LENGTH=131072\nOLLAMA_FLASH_ATTENTION=1\nOLLAMA_KV_CACHE_TYPE=q8_0\n' > "$ENV_FILE"
+    echo "wrote $ENV_FILE"
     return 0
   fi
   if has_env_key "$ENV_FILE" USAGE_PROXY_HOST && [ "$(env_value "$ENV_FILE" USAGE_PROXY_HOST)" = "0.0.0.0" ]; then
     echo "$ENV_FILE already sets USAGE_PROXY_HOST=0.0.0.0"
-    return 0
-  fi
-  if ! has_env_key "$ENV_FILE" USAGE_PROXY_HOST; then
+  elif ! has_env_key "$ENV_FILE" USAGE_PROXY_HOST; then
     if [ -s "$ENV_FILE" ] && [ -n "$(tail -c 1 "$ENV_FILE")" ]; then
       printf '\n' >> "$ENV_FILE"
     fi
     printf 'USAGE_PROXY_HOST=0.0.0.0\n' >> "$ENV_FILE"
     echo "updated $ENV_FILE (added USAGE_PROXY_HOST=0.0.0.0)"
-    return 0
+  else
+    tmp="$ENV_FILE.tmp.$$"
+    awk '
+      /^[[:space:]]*(export[[:space:]]+)?USAGE_PROXY_HOST[[:space:]]*=/ {
+        if (!done) { print "USAGE_PROXY_HOST=0.0.0.0"; done = 1 }
+        next
+      }
+      { print }
+      END { if (!done) print "USAGE_PROXY_HOST=0.0.0.0" }
+    ' "$ENV_FILE" > "$tmp"
+    mv "$tmp" "$ENV_FILE"
+    echo "updated $ENV_FILE (USAGE_PROXY_HOST=0.0.0.0)"
   fi
-  tmp="$ENV_FILE.tmp.$$"
-  awk '
-    /^[[:space:]]*(export[[:space:]]+)?USAGE_PROXY_HOST[[:space:]]*=/ {
-      if (!done) { print "USAGE_PROXY_HOST=0.0.0.0"; done = 1 }
-      next
-    }
-    { print }
-    END { if (!done) print "USAGE_PROXY_HOST=0.0.0.0" }
-  ' "$ENV_FILE" > "$tmp"
-  mv "$tmp" "$ENV_FILE"
-  echo "updated $ENV_FILE (USAGE_PROXY_HOST=0.0.0.0)"
+  # Ollama tuning defaults, added only when absent so reruns preserve edits.
+  for pair in "OLLAMA_CONTEXT_LENGTH=131072" "OLLAMA_FLASH_ATTENTION=1" "OLLAMA_KV_CACHE_TYPE=q8_0"; do
+    key=${pair%%=*}
+    if ! has_env_key "$ENV_FILE" "$key"; then
+      if [ -s "$ENV_FILE" ] && [ -n "$(tail -c 1 "$ENV_FILE")" ]; then
+        printf '\n' >> "$ENV_FILE"
+      fi
+      printf '%s\n' "$pair" >> "$ENV_FILE"
+      echo "updated $ENV_FILE (added $pair)"
+    fi
+  done
 }
 
 install_preload() {

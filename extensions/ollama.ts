@@ -39,11 +39,21 @@ async function resolveBaseUrl(signal: AbortSignal): Promise<string> {
 const STARTUP_TIMEOUT_MS = 10000;
 const COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 /**
- * Ollama picks its default context window from VRAM tiers (docs.ollama.com/context-length):
- * 4k under 24 GiB, 32k from 24 to 48 GiB, 256k at 48 GiB and up. This Mac is in the top tier.
- * Only used when `/api/ps` has no loaded model to report the tier in force.
+ * Last resort for a model with no loaded entry in `/api/ps` and no
+ * `OLLAMA_CONTEXT_LENGTH` in the Pi process environment. A loaded model always
+ * reports the window it actually reserved, and preload runs on `ollama-ctl
+ * start`, so this only matters before the first load. Conservative on purpose:
+ * the server default is machine-dependent, and advertising more than the
+ * runner reserved just gets prompts truncated.
  */
-const FALLBACK_CONTEXT_WINDOW = 262144;
+const FALLBACK_CONTEXT_WINDOW = 32768;
+
+/** `OLLAMA_CONTEXT_LENGTH` from the environment, when it is a positive integer. */
+function envContextWindow(): number | undefined {
+  const value = process.env.OLLAMA_CONTEXT_LENGTH;
+  const parsed = value ? Number(value) : Number.NaN;
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
 /** Pi thinking levels above off, in ascending order. */
 const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -100,14 +110,14 @@ function toModelConfig(
   tag: OllamaTag,
   show: OllamaShow,
   loadedContextWindow: number | undefined,
-  tierContextWindow: number,
+  referenceContextWindow: number,
 ): ProviderModelConfig {
   const capabilities = tag.capabilities ?? show.capabilities ?? [];
   const reasoning = capabilities.includes("thinking");
   // A loaded model reports the window it actually reserved. Ollama clamps that to the trained
   // length, and /api/show reports the trained length only, which can be far larger.
   const contextWindow =
-    loadedContextWindow ?? Math.min(trainedContextWindow(show) ?? tierContextWindow, tierContextWindow);
+    loadedContextWindow ?? Math.min(trainedContextWindow(show) ?? referenceContextWindow, referenceContextWindow);
 
   return {
     type: "chat",
@@ -143,7 +153,8 @@ async function fetchOllamaModels(baseUrl: string, signal: AbortSignal): Promise<
       loadedContextWindows.set(model.name, model.context_length);
     }
   }
-  const tierContextWindow = Math.max(0, ...loadedContextWindows.values()) || FALLBACK_CONTEXT_WINDOW;
+  const referenceContextWindow =
+    Math.max(0, ...loadedContextWindows.values()) || envContextWindow() || FALLBACK_CONTEXT_WINDOW;
 
   return Promise.all(
     (tags.models ?? []).map(async (tag) => {
@@ -153,7 +164,7 @@ async function fetchOllamaModels(baseUrl: string, signal: AbortSignal): Promise<
         body: JSON.stringify({ model: tag.name }),
         signal,
       }).catch((): OllamaShow => ({}));
-      return toModelConfig(tag, show, loadedContextWindows.get(tag.name), tierContextWindow);
+      return toModelConfig(tag, show, loadedContextWindows.get(tag.name), referenceContextWindow);
     }),
   );
 }
