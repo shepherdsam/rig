@@ -32,7 +32,11 @@ async function resolveBaseUrl(signal: AbortSignal): Promise<string> {
   }
   return OLLAMA_URL;
 }
-const STARTUP_TIMEOUT_MS = 2000;
+/**
+ * Pi's global undici dispatcher waits 2s per address-family attempt, and .local hostnames resolve
+ * link-local IPv6 first, so the IPv4 attempt only starts after about 2s. 10s leaves room for that.
+ */
+const STARTUP_TIMEOUT_MS = 10000;
 const COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 /**
  * Ollama picks its default context window from VRAM tiers (docs.ollama.com/context-length):
