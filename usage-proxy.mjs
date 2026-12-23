@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Usage-tracking proxy for local Ollama.
 //
-// Listens on 127.0.0.1:11435 and forwards everything to 127.0.0.1:11434. Ollama has
+// Listens on USAGE_PROXY_HOST:USAGE_PROXY_PORT (default 127.0.0.1:11435) and forwards
+// everything to USAGE_PROXY_UPSTREAM (default http://127.0.0.1:11434). Ollama has
 // no cumulative usage endpoint, but every inference response carries token counts, so
 // this records one JSON line per inference request to ~/.ollama/usage.jsonl. All other
 // traffic (tags, ps, show, pull, ...) passes through untouched and unlogged.
@@ -14,9 +15,14 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const LISTEN_HOST = "127.0.0.1";
-const LISTEN_PORT = 11435;
-const UPSTREAM = "http://127.0.0.1:11434";
+const LISTEN_HOST = process.env.USAGE_PROXY_HOST || "127.0.0.1";
+const LISTEN_PORT_RAW = process.env.USAGE_PROXY_PORT || "11435";
+const LISTEN_PORT = Number(LISTEN_PORT_RAW);
+const UPSTREAM = (process.env.USAGE_PROXY_UPSTREAM || "http://127.0.0.1:11434").replace(/\/+$/, "");
+if (!Number.isInteger(LISTEN_PORT) || LISTEN_PORT < 1 || LISTEN_PORT > 65535) {
+  console.error(`usage proxy: invalid USAGE_PROXY_PORT: ${LISTEN_PORT_RAW}`);
+  process.exit(1);
+}
 const LOG_FILE = join(homedir(), ".ollama", "usage.jsonl");
 const INFERENCE_PATHS = new Set([
   "/api/generate",
@@ -197,6 +203,9 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(LISTEN_PORT, LISTEN_HOST, () =>
-  console.log(`usage proxy listening on ${LISTEN_HOST}:${LISTEN_PORT} -> ${UPSTREAM}`),
-);
+server.listen(LISTEN_PORT, LISTEN_HOST, () => {
+  const address = server.address();
+  const host = address && typeof address === "object" ? address.address : LISTEN_HOST;
+  const port = address && typeof address === "object" ? address.port : LISTEN_PORT;
+  console.log(`usage proxy listening on ${host}:${port} -> ${UPSTREAM}`);
+});

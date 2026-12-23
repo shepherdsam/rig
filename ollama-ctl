@@ -20,10 +20,44 @@ OLLAMA_PIDFILE="$OLLAMA_DIR/ollama.pid"
 OLLAMA_LOG="$OLLAMA_DIR/ollama.log"
 PROXY_PIDFILE="$OLLAMA_DIR/usage-proxy.pid"
 PROXY_LOG="$OLLAMA_DIR/usage-proxy.log"
+ENV_FILE="$OLLAMA_DIR/ollama.env"
+
+# Load KEY=VALUE pairs from ollama.env without overriding variables already set in
+# the shell. Quotes around values are stripped. Values are not evaluated as shell.
+load_env_file() {
+  [ -f "$ENV_FILE" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      ''|'#'*) continue ;;
+    esac
+    case $line in
+      export\ *) line=${line#export } ;;
+    esac
+    key=${line%%=*}
+    [ "$key" != "$line" ] || continue
+    case $key in
+      ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;;
+    esac
+    val=${line#*=}
+    case $val in
+      \"*\") val=${val#\"}; val=${val%\"} ;;
+      \'*\') val=${val#\'}; val=${val%\'} ;;
+    esac
+    if eval "[ -z \"\${$key+x}\" ]"; then
+      export "$key=$val"
+    fi
+  done < "$ENV_FILE"
+}
+
+load_env_file
+
+PROXY_HOST="${USAGE_PROXY_HOST:-127.0.0.1}"
+PROXY_PORT="${USAGE_PROXY_PORT:-11435}"
+PROXY_UPSTREAM="${USAGE_PROXY_UPSTREAM:-http://127.0.0.1:11434}"
 
 # name|pidfile|log|port|start_fn|check_fn|timeout_seconds
 ENTRIES="ollama|$OLLAMA_PIDFILE|$OLLAMA_LOG|11434|start_ollama|check_ollama|30
-usage-proxy|$PROXY_PIDFILE|$PROXY_LOG|11435|start_usage_proxy|check_usage_proxy|10"
+usage-proxy|$PROXY_PIDFILE|$PROXY_LOG|$PROXY_PORT|start_usage_proxy|check_usage_proxy|10"
 
 START_ORDER="ollama usage-proxy"
 STOP_ORDER="usage-proxy ollama"
@@ -44,6 +78,29 @@ read_pid() {
 
 port_pid() {
   lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -n 1
+}
+
+lan_ip() {
+  ip=""
+  for iface in en0 en1; do
+    ip=$(ipconfig getifaddr "$iface" 2>/dev/null || true)
+    if [ -n "$ip" ]; then
+      printf '%s\n' "$ip"
+      return 0
+    fi
+  done
+  ip=$(ifconfig 2>/dev/null | awk '/inet / && $2 != "127.0.0.1" { print $2; exit }')
+  printf '%s\n' "$ip"
+}
+
+print_lan_url() {
+  [ "$PROXY_HOST" = "0.0.0.0" ] || return 0
+  ip=$(lan_ip)
+  if [ -n "$ip" ]; then
+    printf 'LAN URL: http://%s:%s\n' "$ip" "$PROXY_PORT"
+  else
+    printf 'LAN URL: unavailable (no non-loopback IPv4 address)\n'
+  fi
 }
 
 is_launchd_child() {
@@ -91,7 +148,8 @@ start_usage_proxy() {
     echo "usage-proxy: node not found" >&2
     return 1
   fi
-  nohup "$node" "$DIR/usage-proxy.mjs" >>"$PROXY_LOG" 2>&1 &
+  nohup env USAGE_PROXY_HOST="$PROXY_HOST" USAGE_PROXY_PORT="$PROXY_PORT" USAGE_PROXY_UPSTREAM="$PROXY_UPSTREAM" \
+    "$node" "$DIR/usage-proxy.mjs" >>"$PROXY_LOG" 2>&1 &
   echo $! > "$PROXY_PIDFILE"
 }
 
@@ -162,6 +220,7 @@ EOF
       launch_preload
     fi
   done
+  print_lan_url
   return 0
 }
 
@@ -232,16 +291,22 @@ EOF
       state=stopped
       pidcol="pid -"
     fi
+    if [ "$name" = "usage-proxy" ]; then
+      url="http://$PROXY_HOST:$port"
+    else
+      url="http://127.0.0.1:$port"
+    fi
     extra="$untracked"
     if [ "$name" = "ollama" ] && [ "$state" = "running" ]; then
       extra="${extra:+$extra }models $(loaded_model_count)"
     fi
     if [ -n "$extra" ]; then
-      printf '%-12s %-8s %-10s %-24s %s\n' "$name" "$state" "$pidcol" "http://127.0.0.1:$port" "$extra"
+      printf '%-12s %-8s %-10s %-24s %s\n' "$name" "$state" "$pidcol" "$url" "$extra"
     else
-      printf '%-12s %-8s %-10s %-24s\n' "$name" "$state" "$pidcol" "http://127.0.0.1:$port"
+      printf '%-12s %-8s %-10s %-24s\n' "$name" "$state" "$pidcol" "$url"
     fi
   done
+  print_lan_url
   return 0
 }
 
