@@ -2,10 +2,22 @@
 
 Ollama server for Pi on this Mac. Both services start and stop by hand. Nothing starts at login.
 
+## Install on a new Mac
+
+```
+git clone git@github.com:shepherdsam/ollama-ctl.git ~/serv/ollama
+cd ~/serv/ollama
+./install.sh
+```
+
+`install.sh` is idempotent and safe to rerun after a crash. It checks for macOS on Apple Silicon, warns when RAM or disk is below the recommended size, installs missing tools with Homebrew (brew, git, node, ollama), fast-forwards a clean git checkout, links `~/.local/bin/ollama-ctl` to the repo copy, adds `~/.local/bin` to PATH in `~/.zshrc`, writes `~/.ollama/ollama.env`, merges the Pi extension into `~/.pi/agent/settings.json` when that file exists, installs `~/.ollama/preload.sh` from the repo template unless you customized it, pulls `muse-glimmer-1.5:30b-nvfp4` when missing, starts the stack, waits for the model to load, and sends one chat request through the proxy. It never touches launchd, cron, login items, or the macOS firewall.
+
 ## Files
 
+- `install.sh` sets up a new Mac and converges an existing install.
 - `ollama-ctl` starts, stops, restarts, and reports the two services.
-- `usage-proxy.mjs` listens on `127.0.0.1:11435`, forwards to Ollama on `127.0.0.1:11434`, and records token counts to `~/.ollama/usage.jsonl`.
+- `usage-proxy.mjs` listens on `USAGE_PROXY_HOST:USAGE_PROXY_PORT` (default `127.0.0.1:11435`), forwards to `USAGE_PROXY_UPSTREAM` (default `http://127.0.0.1:11434`), and records token counts to `~/.ollama/usage.jsonl`.
+- `preload.sh` is the template for `~/.ollama/preload.sh`. It keeps the models in `MODELS` resident.
 - `usage-report.mjs` buckets that log by hour or day.
 - `usage-chart.mjs` draws the same buckets as a terminal bar chart.
 - `AGENTS.md` holds the operator rules and the current state of the machine.
@@ -31,8 +43,24 @@ Example status output:
 
 ```
 ollama       running  pid 29573  http://127.0.0.1:11434   models 1
-usage-proxy  running  pid 29733  http://127.0.0.1:11435
+usage-proxy  running  pid 29733  http://0.0.0.0:11435
+LAN URL: http://192.168.1.20:11435
 ```
+
+## LAN sharing
+
+Ollama itself stays on `127.0.0.1:11434`. LAN clients reach the usage proxy on `0.0.0.0:11435`, which forwards to Ollama and logs usage. Both APIs are available:
+
+- `http://<mac-lan-ip>:11435` for `/api/*`
+- `http://<mac-lan-ip>:11435/v1` for OpenAI clients
+
+`install.sh` sets `USAGE_PROXY_HOST=0.0.0.0` in `~/.ollama/ollama.env`. `ollama-ctl` reads that file on each run; variables already set in the shell win. The proxy reads `USAGE_PROXY_HOST` (default `127.0.0.1`), `USAGE_PROXY_PORT` (default `11435`), and `USAGE_PROXY_UPSTREAM` (default `http://127.0.0.1:11434`). `ollama-ctl start` and `ollama-ctl status` print the LAN URL when the proxy is bound to `0.0.0.0`.
+
+There is no authentication. Use LAN sharing only on a trusted network and never expose port 11435 to the internet.
+
+On macOS, allow incoming connections for the node binary that runs the proxy in System Settings > Network > Firewall > Options. `install.sh` prints the resolved node path. This repo never changes firewall settings.
+
+To go back to loopback-only, set `USAGE_PROXY_HOST=127.0.0.1` in `~/.ollama/ollama.env` and run `ollama-ctl restart`.
 
 ## How a turn flows
 
@@ -45,6 +73,7 @@ extensions/ollama.ts
     | /api/tags, /api/ps, /api/show build the model list
     v
 usage-proxy.mjs :11435  -- forward -->  Ollama :11434  -->  model runner
+    | bound to USAGE_PROXY_HOST (127.0.0.1 or 0.0.0.0 on a LAN)
     |
     | inference paths only: parse token counts
     v
