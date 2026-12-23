@@ -69,7 +69,7 @@ Pi session
     |
     v
 extensions/ollama.ts
-    | probes 127.0.0.1:11435, uses it when it answers
+    | probes 127.0.0.1:11435 unless OLLAMA_BASE_URL is set, uses it when it answers
     | /api/tags, /api/ps, /api/show build the model list
     v
 usage-proxy.mjs :11435  -- forward -->  Ollama :11434  -->  model runner
@@ -105,5 +105,13 @@ One horizontal bar per bucket, scaled to the largest bucket and split into cache
 ## Pi
 
 Pi finds the provider through `extensions/ollama.ts`, loaded from the `extensions` entry in `~/.pi/agent/settings.json`. There is no `ollama` entry in `~/.pi/agent/models.json`. Check the catalog with `pi --list-models ollama`. Run `ollama-ctl start` before Pi so the proxy is up and turns are logged.
+
+By default the extension probes `http://127.0.0.1:11435` and falls back to `http://127.0.0.1:11434`. Set `OLLAMA_BASE_URL` to point Pi at another server or at the LAN proxy:
+
+```
+OLLAMA_BASE_URL=http://192.168.86.46:11435 pi
+```
+
+It applies to both the model catalog (`/api/*`) and inference (`/v1`), and overrides the local probe, so a local proxy is not consulted. A trailing `/v1` or trailing slash is accepted and stripped. The value is read once when Pi loads the extension, so restart Pi after changing it. With the variable unset or empty, the probe and fallback above are unchanged.
 
 Context length comes from `/api/ps` for a loaded model, then from `/api/show` capped at the 262144 top tier. Glimmer is trained for 1048576, but the runner uses 262144 and Ollama truncates prompts above that.

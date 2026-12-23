@@ -13,8 +13,17 @@ const OLLAMA_URL = "http://127.0.0.1:11434";
 /** Usage-tracking proxy, when running in the user's terminal. It logs token counts and forwards to Ollama. */
 const USAGE_PROXY_URL = "http://127.0.0.1:11435";
 
-/** Use the proxy when it answers, else Ollama directly, so Pi works whether or not the proxy is up. */
-async function pickBaseUrl(signal: AbortSignal): Promise<string> {
+/**
+ * Base URL with no trailing slash and no `/v1` suffix. `OLLAMA_BASE_URL` wins verbatim when set,
+ * with no probe or local fallback, so a remote endpoint that is down surfaces as an empty catalog.
+ * Otherwise use the proxy when it answers, else Ollama directly, so Pi works whether or not the
+ * proxy is up.
+ */
+async function resolveBaseUrl(signal: AbortSignal): Promise<string> {
+  const override = process.env.OLLAMA_BASE_URL?.trim();
+  if (override) {
+    return override.replace(/\/+$/, "").replace(/\/v1$/, "");
+  }
   try {
     const response = await fetch(`${USAGE_PROXY_URL}/api/version`, { signal });
     if (response.ok) return USAGE_PROXY_URL;
@@ -151,7 +160,7 @@ export default async function (pi: ExtensionAPI) {
   try {
     // Fetched at load so `pi --list-models` and print mode see the catalog without a session.
     const signal = AbortSignal.timeout(STARTUP_TIMEOUT_MS);
-    baseUrl = await pickBaseUrl(signal);
+    baseUrl = await resolveBaseUrl(signal);
     models = await fetchOllamaModels(baseUrl, signal);
   } catch {
     // Ollama may be down when Pi starts. refreshModels retries when Pi refreshes catalogs.
