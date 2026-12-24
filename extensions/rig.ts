@@ -17,21 +17,21 @@ import { join } from "node:path";
 /**
  * oMLX requires its main API key on management paths (`/v1/models/status`,
  * `/v1/models/<id>/load`) once one is set, and Pi must send it for inference
- * too. The key lives in `OMLX_API_KEY` (shell or `~/.ollama/ollama.env`), the
- * same file `ollama-ctl` loads. Read once at extension load.
+ * too. The key lives in `OMLX_API_KEY` (shell or `~/.rig/rig.env`), the
+ * same file `rig` loads. Read once at extension load.
  */
 function resolveOmlxApiKey(): string | undefined {
   const fromEnv = process.env.OMLX_API_KEY?.trim();
   if (fromEnv) return fromEnv;
   try {
-    for (const line of readFileSync(join(homedir(), ".ollama", "ollama.env"), "utf8").split("\n")) {
+    for (const line of readFileSync(join(homedir(), ".rig", "rig.env"), "utf8").split("\n")) {
       const match = /^\s*(?:export\s+)?OMLX_API_KEY\s*=\s*(.*?)\s*$/.exec(line);
       if (!match) continue;
       const value = match[1].replace(/^["']|["']$/g, "");
       if (value) return value;
     }
   } catch {
-    // No ollama.env; run without a key.
+    // No rig.env; run without a key.
   }
   return undefined;
 }
@@ -129,7 +129,7 @@ const COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
  * Last resort when neither engine reports a window: no loaded entry in
  * `/api/ps`, no `max_context_window` or `max_model_len` in `/v1/models/status`,
  * and no `OLLAMA_CONTEXT_LENGTH` in the Pi process environment. A loaded model
- * always reports what it reserved, and preload runs on `ollama-ctl start`, so
+ * always reports what it reserved, and preload runs on `rig start`, so
  * this only matters before the first load. Conservative on purpose: advertising
  * more than the runner reserved just gets prompts truncated.
  */

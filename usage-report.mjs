@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Usage timeline from ~/.ollama/usage.jsonl (written by usage-proxy.mjs).
+// Usage timeline from ~/.rig/usage.jsonl (written by usage-proxy.mjs).
 // Usage: usage-report.mjs [hour|day] [--since <ISO>] [--model <name>] [--engine <name>]
 // Buckets requests, prompt/completion/total tokens, and cached tokens.
 import { readFileSync } from "node:fs";
@@ -14,12 +14,12 @@ const engine = args.includes("--engine") ? args[args.indexOf("--engine") + 1] : 
 
 let rows;
 try {
-  rows = readFileSync(join(homedir(), ".ollama", "usage.jsonl"), "utf8")
+  rows = readFileSync(join(homedir(), ".rig", "usage.jsonl"), "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 } catch {
-  console.log("no usage log yet (~/.ollama/usage.jsonl)");
+  console.log("no usage log yet (~/.rig/usage.jsonl)");
   process.exit(0);
 }
 

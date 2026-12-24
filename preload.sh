@@ -1,14 +1,14 @@
 #!/bin/sh
 # Load the models listed in MODELS (ollama) or MODELS_OMLX (omlx) into memory
 # and keep them there. Safe to run any number of times. A loaded model just
-# refreshes its expiry. ENGINE comes from the environment or ~/.ollama/ollama.env.
+# refreshes its expiry. ENGINE comes from the environment or ~/.rig/rig.env.
 set -eu
 
 # Read ENGINE, OLLAMA_CONTEXT_LENGTH, OMLX_PORT, OMLX_API_KEY and MODELS_OMLX
-# from ~/.ollama/ollama.env when they are not already set in the environment, so
+# from ~/.rig/rig.env when they are not already set in the environment, so
 # a shell value wins over the persisted one. Quote and `export` handling matches
-# ollama-ctl's load_env_file.
-ENV_FILE="$HOME/.ollama/ollama.env"
+# rig's load_env_file.
+ENV_FILE="$HOME/.rig/rig.env"
 if [ -f "$ENV_FILE" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     case $line in
@@ -88,7 +88,7 @@ if [ "$ENGINE" = "omlx" ]; then
 fi
 
 HOST="${OLLAMA_HOST:-http://127.0.0.1:11434}"
-# Edited here only. ollama.env does not set this list.
+# Edited here only. rig.env does not set this list.
 MODELS="muse-glimmer-1.5:30b-nvfp4"
 
 i=0

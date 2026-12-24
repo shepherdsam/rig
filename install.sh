@@ -4,16 +4,16 @@
 # Never touches launchd, cron, login items, or the macOS firewall.
 set -eu
 
-# ENGINE comes from the shell, else the existing ollama.env, else ollama. The
+# ENGINE comes from the shell, else the existing rig.env, else ollama. The
 # running stack reads the same file, so a converged rerun targets the same
 # engine install seeded. `set -u` needs the expansion; `:-` keeps a shell value.
 ENGINE="${ENGINE:-}"
 
 DEFAULT_MODEL="muse-glimmer-1.5:30b-nvfp4"
-OLLAMA_DIR="$HOME/.ollama"
-ENV_FILE="$OLLAMA_DIR/ollama.env"
+RIG_DIR="$HOME/.rig"
+ENV_FILE="$RIG_DIR/rig.env"
 PRELOAD_SRC=""
-PRELOAD_DST="$OLLAMA_DIR/preload.sh"
+PRELOAD_DST="$RIG_DIR/preload.sh"
 ZSHRC="$HOME/.zshrc"
 
 SELF=$0
@@ -26,7 +26,7 @@ while [ -L "$SELF" ]; do
 done
 REPO_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
 PRELOAD_SRC="$REPO_DIR/preload.sh"
-CTL="$HOME/.local/bin/ollama-ctl"
+CTL="$HOME/.local/bin/rig"
 
 warn() {
   echo "warning: $*" >&2
@@ -131,7 +131,7 @@ update_repo() {
 
 link_ctl() {
   mkdir -p "$HOME/.local/bin"
-  target="$REPO_DIR/ollama-ctl"
+  target="$REPO_DIR/rig"
   if [ -L "$CTL" ]; then
     current=$(readlink "$CTL")
     if [ "$current" = "$target" ]; then
@@ -184,7 +184,7 @@ resolve_engine() {
     ollama|omlx) ;;
     *) die "invalid ENGINE '$ENGINE' (expected ollama or omlx)" ;;
   esac
-  # Exported so `ollama-ctl` below sees the same engine without rereading the file.
+  # Exported so `rig` below sees the same engine without rereading the file.
   export ENGINE
 }
 
@@ -222,7 +222,7 @@ set_env_key() {
 }
 
 configure_env_file() {
-  mkdir -p "$OLLAMA_DIR"
+  mkdir -p "$RIG_DIR"
   if [ ! -f "$ENV_FILE" ]; then
     if [ "$ENGINE" = "omlx" ]; then
       api_key=$(openssl rand -hex 24)
@@ -241,7 +241,7 @@ configure_env_file() {
     echo "updated $ENV_FILE (USAGE_PROXY_HOST=0.0.0.0)"
   fi
   # ENGINE always converges to the resolved engine. A shell ENGINE=omlx must not
-  # leave ENGINE=ollama behind, or the next `ollama-ctl start` runs Ollama.
+  # leave ENGINE=ollama behind, or the next `rig start` runs Ollama.
   if [ "$(env_value "$ENV_FILE" ENGINE)" = "$ENGINE" ]; then
     echo "$ENV_FILE already sets ENGINE=$ENGINE"
   else
@@ -284,7 +284,7 @@ preload_is_old_template() {
 }
 
 install_preload() {
-  mkdir -p "$OLLAMA_DIR"
+  mkdir -p "$RIG_DIR"
   if [ ! -f "$PRELOAD_DST" ]; then
     cp "$PRELOAD_SRC" "$PRELOAD_DST"
     chmod +x "$PRELOAD_DST"
@@ -301,7 +301,7 @@ install_preload() {
 }
 
 merge_pi_settings() {
-  ext="$REPO_DIR/extensions/ollama.ts"
+  ext="$REPO_DIR/extensions/rig.ts"
   settings="$HOME/.pi/agent/settings.json"
   if [ ! -f "$settings" ]; then
     echo "Pi settings not found. Add \"$ext\" to the \"extensions\" array in $settings"
@@ -435,7 +435,7 @@ print_ready_summary() {
       echo "LAN native API:  http://$lan_ip_addr:$PROXY_PORT"
       echo "LAN OpenAI API:  http://$lan_ip_addr:$PROXY_PORT/v1"
       if [ "$1" = "oMLX" ]; then
-        echo "LAN admin UI:    http://$lan_ip_addr:$PROXY_PORT/admin (login with OMLX_API_KEY in ~/.ollama/ollama.env)"
+        echo "LAN admin UI:    http://$lan_ip_addr:$PROXY_PORT/admin (login with OMLX_API_KEY in ~/.rig/rig.env)"
       fi
       echo "LAN sharing has no auth for inference. Use only on a trusted network."
     else
@@ -447,15 +447,15 @@ print_ready_summary() {
   echo "Local $1:    http://127.0.0.1:$2 (loopback only)"
   echo
   echo "Commands:"
-  echo "  ollama-ctl start"
-  echo "  ollama-ctl stop"
-  echo "  ollama-ctl restart"
-  echo "  ollama-ctl status"
+  echo "  rig start"
+  echo "  rig stop"
+  echo "  rig restart"
+  echo "  rig status"
   echo
   echo "macOS firewall: System Settings > Network > Firewall > Options"
   echo "  Allow incoming connections for: $node_bin"
   echo
-  echo "Next: run 'ollama-ctl status' to see service state."
+  echo "Next: run 'rig status' to see service state."
 }
 
 run_omlx_install() {
@@ -479,8 +479,8 @@ run_omlx_install() {
   done
   if [ -z "$models_json" ]; then
     echo "error: oMLX /v1/models did not answer within 60s" >&2
-    if [ -f "$OLLAMA_DIR/omlx.log" ]; then
-      tail -n 20 "$OLLAMA_DIR/omlx.log" >&2
+    if [ -f "$RIG_DIR/omlx.log" ]; then
+      tail -n 20 "$RIG_DIR/omlx.log" >&2
     fi
     exit 1
   fi
@@ -515,7 +515,7 @@ process.stdin.on("end", async () => {
     echo "    --local-dir ~/.omlx/models/Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX"
     echo "  uvx --from huggingface_hub hf download kaisers/Muse-Glimmer-1.5-30B-DFlash2-MLX-4bit \\"
     echo "    --local-dir ~/.omlx/models/Muse-Glimmer-1.5-30B-DFlash2-MLX-4bit"
-    echo "Then rerun ./install.sh or ollama-ctl restart."
+    echo "Then rerun ./install.sh or rig restart."
   else
     chat_url="http://$target_ip:$PROXY_PORT/v1/chat/completions"
     echo "testing chat through $chat_url ($first_model) ..."
@@ -584,8 +584,8 @@ main() {
 
   if ! wait_for_model; then
     echo "error: $DEFAULT_MODEL did not load into memory within 600s" >&2
-    if [ -f "$OLLAMA_DIR/preload.log" ]; then
-      tail -n 20 "$OLLAMA_DIR/preload.log" >&2
+    if [ -f "$RIG_DIR/preload.log" ]; then
+      tail -n 20 "$RIG_DIR/preload.log" >&2
     fi
     exit 1
   fi

@@ -1,8 +1,8 @@
 #!/bin/sh
-# ollama-ctl: manual start, stop, restart and status for the local model stack.
+# rig: manual start, stop, restart and status for the local model stack.
 # ENGINE selects the inference server: ollama (default) or omlx. Both are run
 # with nohup and tracked with pidfiles. Never calls launchctl or Homebrew
-# services. Writes only under ~/.ollama, plus ~/.omlx/model_settings.json via
+# services. Writes only under ~/.rig, plus ~/.omlx/model_settings.json via
 # omlx-settings.mjs before oMLX starts.
 set -u
 
@@ -15,18 +15,18 @@ while [ -L "$SELF" ]; do
   esac
 done
 DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
-OLLAMA_DIR="$HOME/.ollama"
-PRELOAD_SH="$OLLAMA_DIR/preload.sh"
-PRELOAD_LOG="$OLLAMA_DIR/preload.log"
-OLLAMA_PIDFILE="$OLLAMA_DIR/ollama.pid"
-OLLAMA_LOG="$OLLAMA_DIR/ollama.log"
-OMLX_PIDFILE="$OLLAMA_DIR/omlx.pid"
-OMLX_LOG="$OLLAMA_DIR/omlx.log"
-PROXY_PIDFILE="$OLLAMA_DIR/usage-proxy.pid"
-PROXY_LOG="$OLLAMA_DIR/usage-proxy.log"
-ENV_FILE="$OLLAMA_DIR/ollama.env"
+RIG_DIR="$HOME/.rig"
+PRELOAD_SH="$RIG_DIR/preload.sh"
+PRELOAD_LOG="$RIG_DIR/preload.log"
+OLLAMA_PIDFILE="$RIG_DIR/ollama.pid"
+OLLAMA_LOG="$RIG_DIR/ollama.log"
+OMLX_PIDFILE="$RIG_DIR/omlx.pid"
+OMLX_LOG="$RIG_DIR/omlx.log"
+PROXY_PIDFILE="$RIG_DIR/usage-proxy.pid"
+PROXY_LOG="$RIG_DIR/usage-proxy.log"
+ENV_FILE="$RIG_DIR/rig.env"
 
-# Load KEY=VALUE pairs from ollama.env without overriding variables already set in
+# Load KEY=VALUE pairs from rig.env without overriding variables already set in
 # the shell. Quotes around values are stripped. Values are not evaluated as shell.
 load_env_file() {
   [ -f "$ENV_FILE" ] || return 0
@@ -55,16 +55,16 @@ load_env_file() {
 
 load_env_file
 
-# One ENGINE switch for the whole stack. Shell wins over ollama.env via
+# One ENGINE switch for the whole stack. Shell wins over rig.env via
 # load_env_file. Anything but ollama/omlx is a config error, not a fallback.
 ENGINE="${ENGINE:-ollama}"
 case "$ENGINE" in
   ollama) ENGINE_PORT=11434; ENGINE_START=start_ollama; ENGINE_CHECK=check_ollama; ENGINE_PIDFILE="$OLLAMA_PIDFILE"; ENGINE_LOG="$OLLAMA_LOG" ;;
   omlx)   ENGINE_PORT="${OMLX_PORT:-8000}"; ENGINE_START=start_omlx; ENGINE_CHECK=check_omlx; ENGINE_PIDFILE="$OMLX_PIDFILE"; ENGINE_LOG="$OMLX_LOG" ;;
-  *) echo "ollama-ctl: invalid ENGINE '$ENGINE' (expected ollama or omlx)" >&2; exit 2 ;;
+  *) echo "rig: invalid ENGINE '$ENGINE' (expected ollama or omlx)" >&2; exit 2 ;;
 esac
 case "$ENGINE_PORT" in
-  *[!0-9]*|'') echo "ollama-ctl: engine port must be a positive integer" >&2; exit 2 ;;
+  *[!0-9]*|'') echo "rig: engine port must be a positive integer" >&2; exit 2 ;;
 esac
 
 # oMLX binds loopback unless OMLX_HOST says otherwise. A non-loopback bind
@@ -75,7 +75,7 @@ if [ "$ENGINE" = "omlx" ]; then
     127.0.0.1|localhost|::1) ;;
     *)
       if [ -z "${OMLX_API_KEY:-}" ]; then
-        echo "ollama-ctl: OMLX_HOST=$OMLX_HOST exposes the network, so OMLX_API_KEY must be set" >&2
+        echo "rig: OMLX_HOST=$OMLX_HOST exposes the network, so OMLX_API_KEY must be set" >&2
         exit 2
       fi
       ;;
@@ -147,7 +147,7 @@ print_lan_url() {
   if [ -n "$ip" ]; then
     printf 'LAN URL: http://%s:%s\n' "$ip" "$PROXY_PORT"
     if [ "$ENGINE" = "omlx" ]; then
-      printf 'oMLX admin: http://%s:%s/admin (login with OMLX_API_KEY from ~/.ollama/ollama.env)\n' "$ip" "$PROXY_PORT"
+      printf 'oMLX admin: http://%s:%s/admin (login with OMLX_API_KEY from ~/.rig/rig.env)\n' "$ip" "$PROXY_PORT"
     fi
   else
     printf 'LAN URL: unavailable (no non-loopback IPv4 address)\n'
@@ -207,7 +207,7 @@ start_ollama() {
     echo "ollama: binary not found" >&2
     return 1
   fi
-  # Server tuning comes from ollama.env (or the shell, which wins). Defaults
+  # Server tuning comes from rig.env (or the shell, which wins). Defaults
   # keep flash attention and the q8 KV cache on; an unset OLLAMA_CONTEXT_LENGTH
   # leaves the server default alone so Ollama picks its own context window.
   if [ -n "${OLLAMA_CONTEXT_LENGTH:-}" ]; then
@@ -280,7 +280,7 @@ check_usage_proxy() {
 launch_preload() {
   [ -f "$PRELOAD_SH" ] || return 0
   # ENGINE must be passed because this script's value can come from the shell
-  # and beat the one in ollama.env. Everything else the child inherits, since
+  # and beat the one in rig.env. Everything else the child inherits, since
   # load_env_file exports it.
   set -- ENGINE="$ENGINE"
   if [ -n "${OLLAMA_CONTEXT_LENGTH:-}" ]; then
@@ -312,7 +312,7 @@ wait_healthy() {
 }
 
 cmd_start() {
-  mkdir -p "$OLLAMA_DIR"
+  mkdir -p "$RIG_DIR"
   for name in $START_ORDER; do
     line=$(entry_for "$name")
     IFS='|' read -r name pidfile log port start_fn check_fn timeout <<EOF
@@ -456,7 +456,7 @@ case "${1:-}" in
   restart) cmd_stop && cmd_start ;;
   status) cmd_status ;;
   *)
-    echo "usage: ollama-ctl {start|stop|restart|status}" >&2
+    echo "usage: rig {start|stop|restart|status}" >&2
     exit 2
     ;;
 esac

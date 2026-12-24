@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Terminal bar chart of ~/.ollama/usage.jsonl (written by usage-proxy.mjs).
+// Terminal bar chart of ~/.rig/usage.jsonl (written by usage-proxy.mjs).
 // Usage: usage-chart.mjs [hour|day] [--since <ISO>] [--model <name>] [--engine <name>] [--width <n>]
 // Each bar is total tokens, split into cached prompt, new prompt, and completion.
 import { readFileSync } from "node:fs";
@@ -17,7 +17,7 @@ const color = process.stdout.isTTY && !args.includes("--no-color");
 
 const rows = (() => {
   try {
-    return readFileSync(join(homedir(), ".ollama", "usage.jsonl"), "utf8")
+    return readFileSync(join(homedir(), ".rig", "usage.jsonl"), "utf8")
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line));
@@ -30,7 +30,7 @@ const filtered = rows.filter(
   (r) => (!since || new Date(r.ts) >= since) && (!model || r.model === model) && (!engine || r.engine === engine),
 );
 if (filtered.length === 0) {
-  console.log("no usage log yet (~/.ollama/usage.jsonl) or no requests in range");
+  console.log("no usage log yet (~/.rig/usage.jsonl) or no requests in range");
   process.exit(0);
 }
 

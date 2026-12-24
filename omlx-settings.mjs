@@ -5,7 +5,7 @@
 // weights. Run this while oMLX is stopped, before start.
 //
 // Applied once per source file content: the hash of each omlx-settings.json goes
-// to ~/.ollama/omlx-settings-applied.json, so later edits made through the oMLX
+// to ~/.rig/omlx-settings-applied.json, so later edits made through the oMLX
 // admin UI survive the next start. Delete the entry (or the whole file) to reapply.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -15,7 +15,7 @@ import { join } from "node:path";
 const OMLX_DIR = join(homedir(), ".omlx");
 const MODELS_DIR = join(OMLX_DIR, "models");
 const SETTINGS_FILE = join(OMLX_DIR, "model_settings.json");
-const STATE_FILE = join(homedir(), ".ollama", "omlx-settings-applied.json");
+const STATE_FILE = join(homedir(), ".rig", "omlx-settings-applied.json");
 
 /** Parsed JSON, or `undefined` when the file is absent. Throws on unreadable or invalid JSON. */
 function readJson(path) {
@@ -116,7 +116,7 @@ function main() {
   }
   // Recorded only after the settings landed, so a failed write retries next start.
   if (stateChanged) {
-    mkdirSync(join(homedir(), ".ollama"), { recursive: true });
+    mkdirSync(join(homedir(), ".rig"), { recursive: true });
     writeJson(STATE_FILE, applied);
   }
 }

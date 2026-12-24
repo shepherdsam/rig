@@ -4,7 +4,7 @@
 // Listens on USAGE_PROXY_HOST:USAGE_PROXY_PORT (default 127.0.0.1:11435) and forwards
 // everything to USAGE_PROXY_UPSTREAM (default http://127.0.0.1:11434). Neither engine
 // keeps cumulative usage, but every inference response carries token counts, so this
-// records one JSON line per inference request to ~/.ollama/usage.jsonl. All other
+// records one JSON line per inference request to ~/.rig/usage.jsonl. All other
 // traffic (tags, ps, show, pull, /admin, ...) passes through untouched and unlogged.
 //
 // Streaming OpenAI requests get stream_options.include_usage=true injected so the
@@ -23,7 +23,7 @@ if (!Number.isInteger(LISTEN_PORT) || LISTEN_PORT < 1 || LISTEN_PORT > 65535) {
   console.error(`usage proxy: invalid USAGE_PROXY_PORT: ${LISTEN_PORT_RAW}`);
   process.exit(1);
 }
-const LOG_FILE = join(homedir(), ".ollama", "usage.jsonl");
+const LOG_FILE = join(homedir(), ".rig", "usage.jsonl");
 const ENGINE = process.env.USAGE_PROXY_ENGINE || "ollama";
 if (ENGINE !== "ollama" && ENGINE !== "omlx") {
   console.error(`usage proxy: invalid USAGE_PROXY_ENGINE: ${ENGINE}`);
@@ -51,7 +51,7 @@ function needsOmlxKey(path, isInference) {
 }
 const MAX_CAPTURE_BYTES = 32 * 1024 * 1024;
 
-mkdirSync(join(homedir(), ".ollama"), { recursive: true });
+mkdirSync(join(homedir(), ".rig"), { recursive: true });
 
 function isNum(v) {
   return typeof v === "number" && Number.isFinite(v);
