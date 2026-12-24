@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Usage timeline from ~/.ollama/usage.jsonl (written by usage-proxy.mjs).
-// Usage: usage-report.mjs [hour|day] [--since <ISO>] [--model <name>]
+// Usage: usage-report.mjs [hour|day] [--since <ISO>] [--model <name>] [--engine <name>]
 // Buckets requests, prompt/completion/total tokens, and cached tokens.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -10,6 +10,7 @@ const args = process.argv.slice(2);
 const bucket = args[0] === "day" ? "day" : "hour";
 const since = args.includes("--since") ? new Date(args[args.indexOf("--since") + 1]) : null;
 const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : null;
+const engine = args.includes("--engine") ? args[args.indexOf("--engine") + 1] : null;
 
 let rows;
 try {
@@ -34,6 +35,7 @@ const buckets = new Map();
 for (const r of rows) {
   if (since && new Date(r.ts) < since) continue;
   if (model && r.model !== model) continue;
+  if (engine && r.engine !== engine) continue;
   const b = buckets.get(key(r.ts)) ?? { requests: 0, prompt: 0, completion: 0, total: 0, cached: 0, seconds: 0 };
   b.requests += 1;
   b.prompt += sum(r, "prompt_tokens");

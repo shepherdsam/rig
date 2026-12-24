@@ -1,7 +1,9 @@
 #!/bin/sh
-# ollama-ctl: manual start, stop, restart and status for the local Ollama stack.
-# Runs both services with nohup and tracks them with pidfiles. Never calls
-# launchctl or Homebrew services, and never writes outside ~/.ollama.
+# ollama-ctl: manual start, stop, restart and status for the local model stack.
+# ENGINE selects the inference server: ollama (default) or omlx. Both are run
+# with nohup and tracked with pidfiles. Never calls launchctl or Homebrew
+# services. Writes only under ~/.ollama, plus ~/.omlx/model_settings.json via
+# omlx-settings.mjs before oMLX starts.
 set -u
 
 SELF=$0
@@ -18,6 +20,8 @@ PRELOAD_SH="$OLLAMA_DIR/preload.sh"
 PRELOAD_LOG="$OLLAMA_DIR/preload.log"
 OLLAMA_PIDFILE="$OLLAMA_DIR/ollama.pid"
 OLLAMA_LOG="$OLLAMA_DIR/ollama.log"
+OMLX_PIDFILE="$OLLAMA_DIR/omlx.pid"
+OMLX_LOG="$OLLAMA_DIR/omlx.log"
 PROXY_PIDFILE="$OLLAMA_DIR/usage-proxy.pid"
 PROXY_LOG="$OLLAMA_DIR/usage-proxy.log"
 ENV_FILE="$OLLAMA_DIR/ollama.env"
@@ -51,16 +55,47 @@ load_env_file() {
 
 load_env_file
 
+# One ENGINE switch for the whole stack. Shell wins over ollama.env via
+# load_env_file. Anything but ollama/omlx is a config error, not a fallback.
+ENGINE="${ENGINE:-ollama}"
+case "$ENGINE" in
+  ollama) ENGINE_PORT=11434; ENGINE_START=start_ollama; ENGINE_CHECK=check_ollama; ENGINE_PIDFILE="$OLLAMA_PIDFILE"; ENGINE_LOG="$OLLAMA_LOG" ;;
+  omlx)   ENGINE_PORT="${OMLX_PORT:-8000}"; ENGINE_START=start_omlx; ENGINE_CHECK=check_omlx; ENGINE_PIDFILE="$OMLX_PIDFILE"; ENGINE_LOG="$OMLX_LOG" ;;
+  *) echo "ollama-ctl: invalid ENGINE '$ENGINE' (expected ollama or omlx)" >&2; exit 2 ;;
+esac
+case "$ENGINE_PORT" in
+  *[!0-9]*|'') echo "ollama-ctl: engine port must be a positive integer" >&2; exit 2 ;;
+esac
+
+# oMLX binds loopback unless OMLX_HOST says otherwise. A non-loopback bind
+# exposes the admin UI, so oMLX requires a main API key there and so do we.
+OMLX_HOST="${OMLX_HOST:-127.0.0.1}"
+if [ "$ENGINE" = "omlx" ]; then
+  case "$OMLX_HOST" in
+    127.0.0.1|localhost|::1) ;;
+    *)
+      if [ -z "${OMLX_API_KEY:-}" ]; then
+        echo "ollama-ctl: OMLX_HOST=$OMLX_HOST exposes the network, so OMLX_API_KEY must be set" >&2
+        exit 2
+      fi
+      ;;
+  esac
+fi
+
 PROXY_HOST="${USAGE_PROXY_HOST:-127.0.0.1}"
 PROXY_PORT="${USAGE_PROXY_PORT:-11435}"
-PROXY_UPSTREAM="${USAGE_PROXY_UPSTREAM:-http://127.0.0.1:11434}"
+if [ -n "${USAGE_PROXY_UPSTREAM:-}" ]; then
+  PROXY_UPSTREAM="$USAGE_PROXY_UPSTREAM"
+else
+  PROXY_UPSTREAM="http://127.0.0.1:$ENGINE_PORT"
+fi
 
 # name|pidfile|log|port|start_fn|check_fn|timeout_seconds
-ENTRIES="ollama|$OLLAMA_PIDFILE|$OLLAMA_LOG|11434|start_ollama|check_ollama|30
+ENTRIES="$ENGINE|$ENGINE_PIDFILE|$ENGINE_LOG|$ENGINE_PORT|$ENGINE_START|$ENGINE_CHECK|30
 usage-proxy|$PROXY_PIDFILE|$PROXY_LOG|$PROXY_PORT|start_usage_proxy|check_usage_proxy|10"
 
-START_ORDER="ollama usage-proxy"
-STOP_ORDER="usage-proxy ollama"
+START_ORDER="$ENGINE usage-proxy"
+STOP_ORDER="usage-proxy $ENGINE"
 
 entry_for() {
   printf '%s\n' "$ENTRIES" | while IFS='|' read -r n rest; do
@@ -93,11 +128,27 @@ lan_ip() {
   printf '%s\n' "$ip"
 }
 
+# Where to reach the engine from this Mac: loopback unless oMLX is bound to one
+# specific address, which our own health checks then have to use.
+engine_host() {
+  if [ "$ENGINE" = "omlx" ]; then
+    case "$OMLX_HOST" in
+      0.0.0.0|localhost|::1) printf '127.0.0.1\n' ;;
+      *) printf '%s\n' "$OMLX_HOST" ;;
+    esac
+  else
+    printf '127.0.0.1\n'
+  fi
+}
+
 print_lan_url() {
   [ "$PROXY_HOST" = "0.0.0.0" ] || return 0
   ip=$(lan_ip)
   if [ -n "$ip" ]; then
     printf 'LAN URL: http://%s:%s\n' "$ip" "$PROXY_PORT"
+    if [ "$ENGINE" = "omlx" ]; then
+      printf 'oMLX admin: http://%s:%s/admin (login with OMLX_API_KEY from ~/.ollama/ollama.env)\n' "$ip" "$PROXY_PORT"
+    fi
   else
     printf 'LAN URL: unavailable (no non-loopback IPv4 address)\n'
   fi
@@ -108,11 +159,34 @@ is_launchd_child() {
   [ "$ppid" = "1" ]
 }
 
+# TERM, then KILL after 10s. Shared by the tracked stop and the other engine.
+stop_pid() {
+  pid=$1
+  kill "$pid" 2>/dev/null || true
+  i=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$i" -ge 10 ]; then
+      kill -9 "$pid" 2>/dev/null || true
+      break
+    fi
+    i=$((i + 1))
+    sleep 1
+  done
+}
+
 resolve_ollama() {
   if [ -x /opt/homebrew/opt/ollama/bin/ollama ]; then
     printf '%s\n' /opt/homebrew/opt/ollama/bin/ollama
   else
     command -v ollama
+  fi
+}
+
+resolve_omlx() {
+  if [ -x /opt/homebrew/opt/omlx/bin/omlx ]; then
+    printf '%s\n' /opt/homebrew/opt/omlx/bin/omlx
+  else
+    command -v omlx
   fi
 }
 
@@ -156,19 +230,46 @@ start_ollama() {
   echo $! > "$OLLAMA_PIDFILE"
 }
 
+start_omlx() {
+  bin=$(resolve_omlx)
+  if [ -z "$bin" ]; then
+    echo "omlx: binary not found" >&2
+    return 1
+  fi
+  # Merge any per-model omlx-settings.json shipped inside ~/.omlx/models/<id>
+  # into oMLX's model_settings.json while oMLX is stopped (it is called only
+  # when the engine is not running). Failures do not block the server start.
+  node=$(resolve_node)
+  if [ -n "$node" ] && [ -f "$DIR/omlx-settings.mjs" ]; then
+    "$node" "$DIR/omlx-settings.mjs" || echo "omlx: warning: omlx-settings.mjs failed" >&2
+  fi
+  # Foreground serve only. `omlx start` goes through brew services or the macOS
+  # app, so it must not be used here. OMLX_API_KEY is already exported by
+  # load_env_file, so the child inherits it.
+  nohup "$bin" serve --host "$OMLX_HOST" --port "$ENGINE_PORT" >>"$OMLX_LOG" 2>&1 &
+  echo $! > "$OMLX_PIDFILE"
+}
+
 start_usage_proxy() {
   node=$(resolve_node)
   if [ -z "$node" ]; then
     echo "usage-proxy: node not found" >&2
     return 1
   fi
-  nohup env USAGE_PROXY_HOST="$PROXY_HOST" USAGE_PROXY_PORT="$PROXY_PORT" USAGE_PROXY_UPSTREAM="$PROXY_UPSTREAM" \
+  # OMLX_API_KEY is already exported by load_env_file, so the proxy inherits it.
+  nohup env USAGE_PROXY_HOST="$PROXY_HOST" USAGE_PROXY_PORT="$PROXY_PORT" USAGE_PROXY_UPSTREAM="$PROXY_UPSTREAM" USAGE_PROXY_ENGINE="$ENGINE" \
     "$node" "$DIR/usage-proxy.mjs" >>"$PROXY_LOG" 2>&1 &
   echo $! > "$PROXY_PIDFILE"
 }
 
 check_ollama() {
   curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1
+}
+
+check_omlx() {
+  # 503 means the socket is bound but pinned-model preload is still running.
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://$(engine_host):$ENGINE_PORT/health" 2>/dev/null || true)
+  case "$code" in 200|503) return 0 ;; *) return 1 ;; esac
 }
 
 check_usage_proxy() {
@@ -178,13 +279,14 @@ check_usage_proxy() {
 
 launch_preload() {
   [ -f "$PRELOAD_SH" ] || return 0
-  # Pass a shell-set context length through; a persisted one is read by
-  # preload.sh itself from ollama.env.
+  # ENGINE must be passed because this script's value can come from the shell
+  # and beat the one in ollama.env. Everything else the child inherits, since
+  # load_env_file exports it.
+  set -- ENGINE="$ENGINE"
   if [ -n "${OLLAMA_CONTEXT_LENGTH:-}" ]; then
-    nohup env OLLAMA_CONTEXT_LENGTH="$OLLAMA_CONTEXT_LENGTH" sh "$PRELOAD_SH" >>"$PRELOAD_LOG" 2>&1 &
-  else
-    nohup sh "$PRELOAD_SH" >>"$PRELOAD_LOG" 2>&1 &
+    set -- "$@" OLLAMA_CONTEXT_LENGTH="$OLLAMA_CONTEXT_LENGTH"
   fi
+  nohup env "$@" sh "$PRELOAD_SH" >>"$PRELOAD_LOG" 2>&1 &
 }
 
 wait_healthy() {
@@ -236,7 +338,7 @@ EOF
         echo "$name: started (pid $spawned)"
       fi
     fi
-    if [ "$name" = "ollama" ]; then
+    if [ "$name" = "$ENGINE" ]; then
       launch_preload
     fi
   done
@@ -245,8 +347,7 @@ EOF
 }
 
 cmd_stop() {
-  for name in $STOP_ORDER; do
-    line=$(entry_for "$name")
+  for name in $STOP_ORDER; do    line=$(entry_for "$name")
     IFS='|' read -r name pidfile log port start_fn check_fn timeout <<EOF
 $line
 EOF
@@ -266,27 +367,46 @@ EOF
       echo "$name: owned by launchd (pid $pid), leaving it alone"
       continue
     fi
-    kill "$pid" 2>/dev/null || true
-    i=0
-    while kill -0 "$pid" 2>/dev/null; do
-      if [ "$i" -ge 10 ]; then
-        kill -9 "$pid" 2>/dev/null || true
-        break
-      fi
-      i=$((i + 1))
-      sleep 1
-    done
+    stop_pid "$pid"
     rm -f "$pidfile"
     echo "$name: stopped (pid $pid)"
   done
+  # Switching ENGINE leaves the previous engine's tracked process running. Stop
+  # it too, but only when this stack recorded it and it is not launchd's, which
+  # the loop above deliberately leaves alone.
+  other=omlx
+  [ "$ENGINE" = "omlx" ] && other=ollama
+  other_pidfile="$OMLX_PIDFILE"
+  [ "$other" = "ollama" ] && other_pidfile="$OLLAMA_PIDFILE"
+  if other_pid=$(read_pid "$other_pidfile"); then
+    if is_launchd_child "$other_pid"; then
+      echo "$other: owned by launchd (pid $other_pid), leaving it alone"
+    else
+      stop_pid "$other_pid"
+      echo "$other: stopped (pid $other_pid)"
+    fi
+    rm -f "$other_pidfile"
+  fi
   return 0
 }
 
 loaded_model_count() {
-  curl -s --max-time 2 http://127.0.0.1:11434/api/ps \
-    | grep -o '"name"[[:space:]]*:' \
-    | wc -l \
-    | tr -d ' '
+  if [ "$ENGINE" = "omlx" ]; then
+    # /v1/models/status needs the main API key whenever oMLX has one set.
+    set --
+    if [ -n "${OMLX_API_KEY:-}" ]; then
+      set -- -H "Authorization: Bearer $OMLX_API_KEY"
+    fi
+    curl -s --max-time 2 "$@" "http://$(engine_host):$ENGINE_PORT/v1/models/status" \
+      | grep -o '"loaded"[[:space:]]*:[[:space:]]*true' \
+      | wc -l \
+      | tr -d ' '
+  else
+    curl -s --max-time 2 http://127.0.0.1:11434/api/ps \
+      | grep -o '"name"[[:space:]]*:' \
+      | wc -l \
+      | tr -d ' '
+  fi
 }
 
 cmd_status() {
@@ -314,10 +434,10 @@ EOF
     if [ "$name" = "usage-proxy" ]; then
       url="http://$PROXY_HOST:$port"
     else
-      url="http://127.0.0.1:$port"
+      url="http://$(engine_host):$port"
     fi
     extra="$untracked"
-    if [ "$name" = "ollama" ] && [ "$state" = "running" ]; then
+    if [ "$name" = "$ENGINE" ] && [ "$state" = "running" ]; then
       extra="${extra:+$extra }models $(loaded_model_count)"
     fi
     if [ -n "$extra" ]; then

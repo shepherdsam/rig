@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Usage-tracking proxy for local Ollama.
+// Usage-tracking proxy for the local model stack (Ollama or oMLX).
 //
 // Listens on USAGE_PROXY_HOST:USAGE_PROXY_PORT (default 127.0.0.1:11435) and forwards
-// everything to USAGE_PROXY_UPSTREAM (default http://127.0.0.1:11434). Ollama has
-// no cumulative usage endpoint, but every inference response carries token counts, so
-// this records one JSON line per inference request to ~/.ollama/usage.jsonl. All other
-// traffic (tags, ps, show, pull, ...) passes through untouched and unlogged.
+// everything to USAGE_PROXY_UPSTREAM (default http://127.0.0.1:11434). Neither engine
+// keeps cumulative usage, but every inference response carries token counts, so this
+// records one JSON line per inference request to ~/.ollama/usage.jsonl. All other
+// traffic (tags, ps, show, pull, /admin, ...) passes through untouched and unlogged.
 //
 // Streaming OpenAI requests get stream_options.include_usage=true injected so the
 // final SSE chunk carries a usage object. Native /api/* responses always carry counts
@@ -24,12 +24,31 @@ if (!Number.isInteger(LISTEN_PORT) || LISTEN_PORT < 1 || LISTEN_PORT > 65535) {
   process.exit(1);
 }
 const LOG_FILE = join(homedir(), ".ollama", "usage.jsonl");
+const ENGINE = process.env.USAGE_PROXY_ENGINE || "ollama";
+if (ENGINE !== "ollama" && ENGINE !== "omlx") {
+  console.error(`usage proxy: invalid USAGE_PROXY_ENGINE: ${ENGINE}`);
+  process.exit(1);
+}
+/** oMLX main API key. Stamped onto requests that need it; never onto admin paths. */
+const OMLX_API_KEY = process.env.OMLX_API_KEY || "";
 const INFERENCE_PATHS = new Set([
   "/api/generate",
   "/api/chat",
   "/v1/chat/completions",
   "/v1/completions",
 ]);
+/**
+ * Paths the proxy fronts for LAN clients that need oMLX's main API key. Admin
+ * paths are excluded so admin still needs a real login session or a client key.
+ * Inference and model listing are included, and any client Authorization is
+ * replaced: the proxy is the trusted-LAN gateway and has no client auth of its
+ * own, so a placeholder bearer from a client without the key must not leak
+ * through and 401.
+ */
+function needsOmlxKey(path, isInference) {
+  if (path === "/admin" || path.startsWith("/admin/")) return false;
+  return isInference || path === "/v1/models" || path.startsWith("/v1/models/");
+}
 const MAX_CAPTURE_BYTES = 32 * 1024 * 1024;
 
 mkdirSync(join(homedir(), ".ollama"), { recursive: true });
@@ -81,6 +100,7 @@ function parseOpenAiUsage(text, contentType) {
 function record({ startedAt, model, path, status, durationMs, usage, native }) {
   const row = {
     ts: new Date(startedAt).toISOString(),
+    engine: ENGINE,
     model,
     path,
     status,
@@ -148,6 +168,9 @@ const server = http.createServer(async (req, res) => {
   delete headers["connection"];
   delete headers["host"];
   delete headers["transfer-encoding"];
+  if (ENGINE === "omlx" && OMLX_API_KEY && needsOmlxKey(path, isInference)) {
+    headers.authorization = `Bearer ${OMLX_API_KEY}`;
+  }
 
   let upstream;
   try {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Terminal bar chart of ~/.ollama/usage.jsonl (written by usage-proxy.mjs).
-// Usage: usage-chart.mjs [hour|day] [--since <ISO>] [--model <name>] [--width <n>]
+// Usage: usage-chart.mjs [hour|day] [--since <ISO>] [--model <name>] [--engine <name>] [--width <n>]
 // Each bar is total tokens, split into cached prompt, new prompt, and completion.
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -11,6 +11,7 @@ const bucket = args[0] === "day" ? "day" : "hour";
 const opt = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback);
 const since = opt("--since") ? new Date(opt("--since")) : null;
 const model = opt("--model", null);
+const engine = opt("--engine", null);
 const width = Number(opt("--width", 44));
 const color = process.stdout.isTTY && !args.includes("--no-color");
 
@@ -26,7 +27,7 @@ const rows = (() => {
 })();
 
 const filtered = rows.filter(
-  (r) => (!since || new Date(r.ts) >= since) && (!model || r.model === model),
+  (r) => (!since || new Date(r.ts) >= since) && (!model || r.model === model) && (!engine || r.engine === engine),
 );
 if (filtered.length === 0) {
   console.log("no usage log yet (~/.ollama/usage.jsonl) or no requests in range");
