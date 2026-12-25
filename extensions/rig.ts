@@ -142,13 +142,6 @@ function envPositiveInt(name: string): number | undefined {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-/**
- * oMLX advertises the window it is configured for, which is the trained
- * 1,048,576 for Glimmer when `max_context_window` is unset. On a 32 GB Mac that
- * stops Pi compacting until far past the prefill the machine can serve, so cap
- * it at the 131072 Ollama runs with, unless `OMLX_CONTEXT_WINDOW` overrides it.
- */
-const OMLX_CONTEXT_CAP = envPositiveInt("OMLX_CONTEXT_WINDOW") ?? 131072;
 /** Pi thinking levels above off, in ascending order. */
 const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -317,9 +310,8 @@ function toOmlxModelConfig(entry: OmlxModelEntry, statusModel: OmlxStatusModel |
     ? statusModel.reasoning_levels.filter((value): value is string => typeof value === "string")
     : [];
   const reasoning = levels.length > 0;
-  const advertised =
+  const contextWindow =
     positiveNumber(statusModel?.max_context_window) ?? positiveNumber(entry.max_model_len) ?? FALLBACK_CONTEXT_WINDOW;
-  const contextWindow = Math.min(advertised, OMLX_CONTEXT_CAP);
   return {
     type: "chat",
     id: entry.id,
