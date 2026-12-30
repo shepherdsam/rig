@@ -335,10 +335,18 @@ configure_env_file() {
       set_env_key "$ENV_FILE" OMLX_API_KEY "$(openssl rand -hex 24)"
       echo "updated $ENV_FILE (added OMLX_API_KEY)"
     fi
-    if [ "$PROFILE" = "m5-128" ] && ! has_env_key "$ENV_FILE" MODELS_OMLX; then
-      set_env_key "$ENV_FILE" MODELS_OMLX "Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX"
-      echo "updated $ENV_FILE (added MODELS_OMLX=Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX)"
-    fi
+    case "$PROFILE" in
+      m5-128|m2-32)
+        if ! has_env_key "$ENV_FILE" MODELS_OMLX; then
+          case "$PROFILE" in
+            m5-128) model="Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX" ;;
+            m2-32) model="Muse-Glimmer-1.5-30B-Ora-2.5bpw" ;;
+          esac
+          set_env_key "$ENV_FILE" MODELS_OMLX "$model"
+          echo "updated $ENV_FILE (added MODELS_OMLX=$model)"
+        fi
+        ;;
+    esac
   elif [ "$ENGINE" = "ollama" ]; then
     seed_pairs="OLLAMA_CONTEXT_LENGTH=131072 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0"
     for pair in $seed_pairs; do
@@ -555,8 +563,10 @@ process.stdin.on("end", async () => {
   if [ -z "$first_model" ]; then
     warn "no llm/vlm models in ~/.omlx/models yet"
     if [ "$PROFILE" = "m2-32" ]; then
-      warn "the Muse-Glimmer-1.5-30B-Ora-2.5bpw model is deferred; its exact id is TBD on this machine"
-      echo "Add a model via the admin UI, then rerun ./install.sh or rig restart."
+      echo "Recommended (Ora GGUF, 8.9 GB, 256000 context, no DFlash drafter):"
+      echo "  uvx --from huggingface_hub hf download oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF \\"
+      echo "    --local-dir ~/.omlx/models/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF"
+      echo "Then rerun ./install.sh or rig restart."
     else
       echo "Recommended (uncensored, ships omlx-settings.json that enables DFlash2):"
       echo "  uvx --from huggingface_hub hf download jongstra/Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX \\"

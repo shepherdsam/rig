@@ -9,7 +9,7 @@ One local model server per machine, picked by profile. The engine runs on loopba
 | Profile | Machine | Engine | Model |
 | --- | --- | --- | --- |
 | `m5-128` | Apple Silicon Mac, 96 GiB RAM or more | oMLX | `Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX` |
-| `m2-32` | Apple Silicon Mac, less than 96 GiB RAM | oMLX | `Muse-Glimmer-1.5-30B-Ora-2.5bpw` (deferred, exact id TBD on that machine) |
+| `m2-32` | Apple Silicon Mac, less than 96 GiB RAM | oMLX | `Muse-Glimmer-1.5-30B-Ora-2.5bpw` |
 | `xps-32` | Linux, 16 to 48 GiB RAM | TBD (llama or Ollama) | TBD |
 
 Profile defaults fill only variables that are still unset after shell and `rig.env` load, so an explicit `ENGINE`, `OMLX_PORT`, or `MODELS_OMLX` always wins. An unknown `PROFILE` exits 2.
@@ -34,7 +34,7 @@ To use it from a different checkout, run `pi install /path/to/rig` or `pi -e /pa
 
 - `install.sh` sets up a new machine and converges an existing install.
 - `rig` starts, stops, restarts, and reports the engine.
-- `preload.sh` is the template for `~/.rig/preload.sh`. It keeps `MODELS` (Ollama) or `MODELS_OMLX` (oMLX, profile default for `m5-128`) resident.
+- `preload.sh` is the template for `~/.rig/preload.sh`. It keeps `MODELS` (Ollama) or `MODELS_OMLX` (oMLX, profile default for `m5-128` and `m2-32`) resident.
 - `omlx-settings.mjs` runs from `rig start` while oMLX is stopped. It merges each `~/.omlx/models/<id>/omlx-settings.json` into `~/.omlx/model_settings.json` once per file content and records the hash in `~/.rig/omlx-settings-applied.json`. Delete an entry there to reapply.
 - `extensions/rig.ts` discovers models from the running server for Pi.
 - `AGENTS.md` holds the operator rules and the current state.
@@ -53,6 +53,16 @@ rig status
 oMLX health is `GET /health` accepting 200 or 503 (bound but pinned models still loading). Use `omlx serve` only. `omlx start` goes through brew services or the macOS app. oMLX models are directories under `~/.omlx/models` (added via the admin UI, there is no pull CLI) and pinned models auto-load at startup from `~/.omlx/settings.json`.
 
 On both Mac profiles, oMLX binds `0.0.0.0` by default, so inference is available on the LAN and over Tailscale at `http://<lan-ip>:$OMLX_PORT/v1`. Inference needs no key by default (`OMLX_ALLOW_UNAUTH_INFERENCE=1` sets `auth.allow_unauthenticated_inference` in `~/.omlx/settings.json` on each `rig start`); `/v1/models/status` and the admin UI still need `OMLX_API_KEY`. The admin UI is at `http://<lan-ip>:$OMLX_PORT/admin`, sign in with that key. `rig status` prints the LAN URL when the bind is non-loopback. Set `OMLX_ALLOW_UNAUTH_INFERENCE=0` to require the key for inference, or `OMLX_HOST=127.0.0.1`, then run `rig restart`. If the LAN does not answer, allow incoming connections for oMLX's Python binary in System Settings > Network > Firewall > Options.
+
+Recommended `m2-32` model (Ora GGUF, 8.9 GB, 256000 context window, 32768 max tokens, low/medium/high/xhigh reasoning, no DFlash drafter):
+
+```bash
+uvx --from huggingface_hub hf download oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF \
+  --local-dir ~/.omlx/models/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF
+rig restart
+```
+
+On `m2-32`, `~/.omlx/settings.json` uses `memory_guard_tier: "aggressive"`, `hot_cache_max_size: "0"` (SSD-only KV prefix cache, `ssd_cache_max_size: "auto"`), and weights stay in RAM. Custom kernels are unavailable on the measured M2 (attention, lowbit, oqh, quant_matmul, sparse_index).
 
 Recommended `m5-128` pair (the Q4 build ships `omlx-settings.json`, which turns on DFlash2 and xhigh reasoning on start):
 

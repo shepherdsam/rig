@@ -1,13 +1,13 @@
 # Handoff: rig profiles
 
-Written 2026-12-30. Commit `63c78ab` on `main` (pushed). This file is the starting point for the two deferred machines. Read `README.md` and `AGENTS.md` first for the current design.
+Written 2026-12-30. Commit `63c78ab` on `main` (pushed). This file is the starting point for the deferred machines. Read `README.md` and `AGENTS.md` first for the current design. The `m2-32` run is done on this 32 GiB machine (see "Done: 32 GB Mac M2" below); `xps-32` is still deferred.
 
 ## Original goals
 
 Refactor the repo around three profiles:
 
 - A 128 GB Mac M5. Runs `Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX` with oMLX, basically how things were configured on that machine.
-- A 32 GB Mac M2. Runs `Muse-Glimmer-1.5-30B-Ora-2.5bpw` with oMLX. Deferred.
+- A 32 GB Mac M2. Runs `Muse-Glimmer-1.5-30B-Ora-2.5bpw` with oMLX. Done on this machine (see below).
 - A 32 GB Omarchy XPS (Linux). Deferred.
 
 Other original goals:
@@ -42,7 +42,7 @@ Other original goals:
   - `xps-32`: Linux, 16 to 48 GiB RAM.
   - `PROFILE` from the shell, then `~/.rig/rig.env`, then detection. Profile defaults fill only variables still unset after shell and `rig.env` load.
 - `m5-128` defaults: `ENGINE=omlx`, `OMLX_PORT=8000`, `OMLX_HOST=0.0.0.0`, `MODELS_OMLX=Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX`, unauthenticated inference on.
-- `m2-32` defaults: `ENGINE=omlx`, `OMLX_PORT=8000`, `OMLX_HOST=0.0.0.0`, `MODELS_OMLX` empty (pinned models auto-load), unauthenticated inference on.
+- `m2-32` defaults: `ENGINE=omlx`, `OMLX_PORT=8000`, `OMLX_HOST=0.0.0.0`, `MODELS_OMLX=Muse-Glimmer-1.5-30B-Ora-2.5bpw`, unauthenticated inference on. Verified on this 32 GiB machine (see "Done: 32 GB Mac M2" below).
 - `xps-32`: no engine default yet. `install.sh` links `rig`, writes config, and stops.
 - The usage proxy and its report and chart scripts are deleted. oMLX keeps usage in `~/.omlx/stats.json` and `~/.omlx/usage.sqlite3`. `GET /api/status` reports totals since server start.
 - Inference is direct to oMLX on `0.0.0.0:8000`. `OMLX_ALLOW_UNAUTH_INFERENCE=1` (default on Mac profiles) makes `rig start` set `auth.allow_unauthenticated_inference: true` in `~/.omlx/settings.json`. `/v1/models/status` and the admin UI still need `OMLX_API_KEY`. Set `OMLX_ALLOW_UNAUTH_INFERENCE=0` to require the key for inference too.
@@ -52,16 +52,14 @@ Other original goals:
 - Verified on the M5: `rig restart` clean, one model loaded, `pi --list-models omlx` shows `max-out 32.8K`, chat reply `ready` from loopback and from the LAN IP with no key, DFlash attached in `~/.rig/omlx.log`.
 - Live state found along the way: oMLX 0.8.9, served Glimmer reports `max_context_window: 1048576` and `max_tokens: 32768`. All five custom kernel packages reported available in `/api/status` on the M5 (full Xcode present). Do not assume the same on the M2.
 
-## Deferred: 32 GB Mac M2 (`m2-32`)
+## Done: 32 GB Mac M2 (`m2-32`) (verified on this machine, 2026-12-30)
 
-The engine and network defaults are already wired. Only the model is open.
+Exact id found in `/v1/models`: `Muse-Glimmer-1.5-30B-Ora-2.5bpw`. It is a GGUF file (8.88 GB) from HuggingFace repo `oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF`, downloaded into `~/.omlx/models/oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF/`; oMLX discovers it and names the id from the file. Status: loaded, `llm`, `max_context_window` 256000, `max_tokens` 32768, reasoning levels low/medium/high/xhigh, `dflash_enabled` false (no DFlash drafter).
 
-1. Clone this repo and run `./install.sh`. It should detect `m2-32`, install oMLX, seed `ENGINE=omlx` and `OMLX_PORT=8000`, and warn that the Ora model is deferred.
-2. Find the exact model id for `Muse-Glimmer-1.5-30B-Ora-2.5bpw` (the directory name under `~/.omlx/models`, or the id in `/v1/models` after adding it via the admin UI at `http://127.0.0.1:8000/admin`). The repo only knows the display name, not the exact id.
-3. Add it to `MODELS_OMLX` in `~/.rig/rig.env` (space-separated if more than one), or pin it in `~/.omlx/settings.json`. Then `rig restart`.
-4. Verify: `rig status` shows `models 1`, `pi --list-models omlx` lists the Ora model, and one real chat turn replies. LAN inference should work with no key.
-5. Check memory guard behavior on 32 GB before trusting defaults. The old 32 GB tuning notes in earlier docs (131072 cap, `skip_vision_encoder: true`) were stale for the M5 and are not in the repo anymore. Measure `GET /api/status` (`model_memory_used`) and adjust `memory.memory_guard_tier` in `~/.omlx/settings.json` only if the server aborts.
-6. Update `AGENTS.md` (Current state and the `m2-32` table row) and this file with the exact model id and any M2-specific settings. Commit and push.
+- `rig` and `preload.sh` now default `MODELS_OMLX` to the Ora id for `m2-32`; `install.sh` seeds it in `~/.rig/rig.env` when absent and prints the download command in its no-model branch. Detection and network defaults (`ENGINE=omlx`, `OMLX_PORT=8000`, `OMLX_HOST=0.0.0.0`, unauthenticated inference on) were already wired.
+- `./install.sh` ran on this machine: detected `m2-32`, seeded `PROFILE=m2-32`, `ENGINE=omlx`, `MODELS_OMLX=Muse-Glimmer-1.5-30B-Ora-2.5bpw`, installed the repo `preload.sh`, and chat-tested `ready`. A `rig restart` then applied `auth.allow_unauthenticated_inference: true` (a plain `rig start` on an already-running server does not reapply it).
+- Verified: `rig status` shows `models 1`; `pi --list-models omlx` lists the Ora model at 256K context / 32.8K max-out; one real chat turn replies `ready` from loopback and from the LAN IP with no key.
+- Memory guard on 32 GB: `memory.memory_guard_tier: "aggressive"`, `hot_cache_max_size: "0"`, `ssd_cache_max_size: "auto"`. `GET /api/status` reported `model_memory_used` 14.60 GB against `model_memory_max` 26.74 GB, no abort, so no tier change. All five custom kernels are unavailable on this M2 (attention, lowbit, oqh, quant_matmul, sparse_index false). `AGENTS.md` and this file were updated with the exact id and these settings.
 
 ## Deferred: 32 GB Omarchy XPS (`xps-32`)
 

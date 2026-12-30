@@ -48,10 +48,12 @@ if [ "$ENGINE" = "omlx" ]; then
   HOST="http://127.0.0.1:${OMLX_PORT:-8000}"
   # Empty MODELS_OMLX means "load nothing here": pinned models already auto-load
   # from ~/.omlx/settings.json. Only an unset value gets a profile default.
-  # m5-128 loads the Glimmer Q4 build; every other profile loads nothing here.
+  # m5-128 loads the Glimmer Q4 build and m2-32 loads Ora-2.5bpw;
+  # every other profile loads nothing here.
   if [ -z "${MODELS_OMLX+x}" ]; then
     case "${PROFILE:-unknown}" in
       m5-128) MODELS_OMLX="Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX" ;;
+      m2-32) MODELS_OMLX="Muse-Glimmer-1.5-30B-Ora-2.5bpw" ;;
       *) MODELS_OMLX="" ;;
     esac
   fi
