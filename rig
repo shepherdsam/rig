@@ -1,6 +1,7 @@
 #!/bin/sh
 # rig: manual start, stop, restart and status for the local model stack.
-# ENGINE selects the inference server: ollama (default) or omlx. Both are run
+# ENGINE selects the inference server: ollama or omlx. PROFILE (shell, rig.env,
+# or detected) supplies defaults when ENGINE is unset. Both are run
 # with nohup and tracked with pidfiles. Never calls launchctl or Homebrew
 # services. Writes only under ~/.rig, plus ~/.omlx/model_settings.json via
 # omlx-settings.mjs before oMLX starts.
@@ -22,8 +23,6 @@ OLLAMA_PIDFILE="$RIG_DIR/ollama.pid"
 OLLAMA_LOG="$RIG_DIR/ollama.log"
 OMLX_PIDFILE="$RIG_DIR/omlx.pid"
 OMLX_LOG="$RIG_DIR/omlx.log"
-PROXY_PIDFILE="$RIG_DIR/usage-proxy.pid"
-PROXY_LOG="$RIG_DIR/usage-proxy.log"
 ENV_FILE="$RIG_DIR/rig.env"
 
 # Load KEY=VALUE pairs from rig.env without overriding variables already set in
@@ -53,11 +52,101 @@ load_env_file() {
   done < "$ENV_FILE"
 }
 
+# Detect the machine when PROFILE is unset in both shell and rig.env.
+# Darwin arm64: RAM >= 96 GiB (hw.memsize bytes) is m5-128, less is m2-32.
+# Linux x86_64/aarch64: MemTotal in /proc/meminfo of 16-48 GiB is xps-32.
+# Anything else, or a missing memory reading, is unknown (no profile defaults).
+detect_profile() {
+  os=$(uname -s 2>/dev/null || true)
+  arch=$(uname -m 2>/dev/null || true)
+  case "$os" in
+    Darwin)
+      [ "$arch" = "arm64" ] || { printf 'unknown\n'; return 0; }
+      memsize=$(sysctl -n hw.memsize 2>/dev/null || true)
+      case $memsize in
+        ''|*[!0-9]*) printf 'unknown\n'; return 0 ;;
+      esac
+      if [ "$memsize" -ge $((96 * 1073741824)) ]; then
+        printf 'm5-128\n'
+      else
+        printf 'm2-32\n'
+      fi
+      ;;
+    Linux)
+      case "$arch" in
+        x86_64|aarch64) ;;
+        *) printf 'unknown\n'; return 0 ;;
+      esac
+      [ -r /proc/meminfo ] || { printf 'unknown\n'; return 0; }
+      memtotal=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)
+      case $memtotal in
+        ''|*[!0-9]*) printf 'unknown\n'; return 0 ;;
+      esac
+      # 16 GiB = 16777216 KiB, 48 GiB = 50331648 KiB.
+      if [ "$memtotal" -ge 16777216 ] && [ "$memtotal" -le 50331648 ]; then
+        printf 'xps-32\n'
+      else
+        printf 'unknown\n'
+      fi
+      ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
 load_env_file
+
+# PROFILE: shell wins over rig.env via load_env_file. A non-empty value must
+# be one of the three known profiles; an empty or unset value is detected.
+if [ -n "${PROFILE:-}" ]; then
+  case "$PROFILE" in
+    m5-128|m2-32|xps-32) ;;
+    *) echo "rig: invalid PROFILE '$PROFILE' (expected m5-128, m2-32, or xps-32)" >&2; exit 2 ;;
+  esac
+else
+  PROFILE=$(detect_profile)
+fi
+
+# Profile defaults apply only when the variable is still unset after the
+# shell and rig.env load (shell wins, rig.env next, profile last). The +x
+# test keeps a set-but-empty value, such as MODELS_OMLX="" for m2-32.
+if [ -z "${ENGINE+x}" ]; then
+  case "$PROFILE" in
+    m5-128|m2-32) ENGINE=omlx ;;
+  esac
+fi
+if [ -z "${OMLX_PORT+x}" ]; then
+  case "$PROFILE" in
+    m5-128|m2-32) OMLX_PORT=8000 ;;
+  esac
+fi
+if [ -z "${OMLX_HOST+x}" ]; then
+  case "$PROFILE" in
+    m5-128|m2-32) OMLX_HOST=0.0.0.0 ;;
+  esac
+fi
+# Inference without a key on the network. 1 (default on the Mac profiles)
+# opens /v1 inference; /v1/models, /v1/models/status, and /admin still need
+# OMLX_API_KEY. 0 restores key-required inference everywhere.
+if [ -z "${OMLX_ALLOW_UNAUTH_INFERENCE+x}" ]; then
+  case "$PROFILE" in
+    m5-128|m2-32) OMLX_ALLOW_UNAUTH_INFERENCE=1 ;;
+  esac
+fi
+if [ -z "${MODELS_OMLX+x}" ]; then
+  case "$PROFILE" in
+    m5-128) MODELS_OMLX="Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX" ;;
+    m2-32) MODELS_OMLX="" ;;
+  esac
+fi
+
+if [ -z "${ENGINE+x}" ]; then
+  echo "rig: no ENGINE set and PROFILE='$PROFILE' has no engine default (known profiles: m5-128, m2-32, xps-32)" >&2
+  echo "rig: set ENGINE=ollama or ENGINE=omlx, or set PROFILE to one of the known profiles" >&2
+  exit 2
+fi
 
 # One ENGINE switch for the whole stack. Shell wins over rig.env via
 # load_env_file. Anything but ollama/omlx is a config error, not a fallback.
-ENGINE="${ENGINE:-ollama}"
 case "$ENGINE" in
   ollama) ENGINE_PORT=11434; ENGINE_START=start_ollama; ENGINE_CHECK=check_ollama; ENGINE_PIDFILE="$OLLAMA_PIDFILE"; ENGINE_LOG="$OLLAMA_LOG" ;;
   omlx)   ENGINE_PORT="${OMLX_PORT:-8000}"; ENGINE_START=start_omlx; ENGINE_CHECK=check_omlx; ENGINE_PIDFILE="$OMLX_PIDFILE"; ENGINE_LOG="$OMLX_LOG" ;;
@@ -67,9 +156,11 @@ case "$ENGINE_PORT" in
   *[!0-9]*|'') echo "rig: engine port must be a positive integer" >&2; exit 2 ;;
 esac
 
-# oMLX binds loopback unless OMLX_HOST says otherwise. A non-loopback bind
-# exposes the admin UI, so oMLX requires a main API key there and so do we.
+# oMLX binds the network by default on the Mac profiles. A non-loopback
+# bind exposes the admin UI, so oMLX requires a main API key there and so
+# do we, even when inference itself is unauthenticated.
 OMLX_HOST="${OMLX_HOST:-127.0.0.1}"
+OMLX_ALLOW_UNAUTH_INFERENCE="${OMLX_ALLOW_UNAUTH_INFERENCE:-0}"
 if [ "$ENGINE" = "omlx" ]; then
   case "$OMLX_HOST" in
     127.0.0.1|localhost|::1) ;;
@@ -82,20 +173,11 @@ if [ "$ENGINE" = "omlx" ]; then
   esac
 fi
 
-PROXY_HOST="${USAGE_PROXY_HOST:-127.0.0.1}"
-PROXY_PORT="${USAGE_PROXY_PORT:-11435}"
-if [ -n "${USAGE_PROXY_UPSTREAM:-}" ]; then
-  PROXY_UPSTREAM="$USAGE_PROXY_UPSTREAM"
-else
-  PROXY_UPSTREAM="http://127.0.0.1:$ENGINE_PORT"
-fi
-
 # name|pidfile|log|port|start_fn|check_fn|timeout_seconds
-ENTRIES="$ENGINE|$ENGINE_PIDFILE|$ENGINE_LOG|$ENGINE_PORT|$ENGINE_START|$ENGINE_CHECK|30
-usage-proxy|$PROXY_PIDFILE|$PROXY_LOG|$PROXY_PORT|start_usage_proxy|check_usage_proxy|10"
+ENTRIES="$ENGINE|$ENGINE_PIDFILE|$ENGINE_LOG|$ENGINE_PORT|$ENGINE_START|$ENGINE_CHECK|30"
 
-START_ORDER="$ENGINE usage-proxy"
-STOP_ORDER="usage-proxy $ENGINE"
+START_ORDER="$ENGINE"
+STOP_ORDER="$ENGINE"
 
 entry_for() {
   printf '%s\n' "$ENTRIES" | while IFS='|' read -r n rest; do
@@ -115,19 +197,6 @@ port_pid() {
   lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | head -n 1
 }
 
-lan_ip() {
-  ip=""
-  for iface in en0 en1; do
-    ip=$(ipconfig getifaddr "$iface" 2>/dev/null || true)
-    if [ -n "$ip" ]; then
-      printf '%s\n' "$ip"
-      return 0
-    fi
-  done
-  ip=$(ifconfig 2>/dev/null | awk '/inet / && $2 != "127.0.0.1" { print $2; exit }')
-  printf '%s\n' "$ip"
-}
-
 # Where to reach the engine from this Mac: loopback unless oMLX is bound to one
 # specific address, which our own health checks then have to use.
 engine_host() {
@@ -141,16 +210,33 @@ engine_host() {
   fi
 }
 
-print_lan_url() {
-  [ "$PROXY_HOST" = "0.0.0.0" ] || return 0
+lan_ip() {
+  ip=""
+  for iface in en0 en1; do
+    ip=$(ipconfig getifaddr "$iface" 2>/dev/null || true)
+    if [ -n "$ip" ]; then
+      printf '%s\n' "$ip"
+      return 0
+    fi
+  done
+  ip=$(ifconfig 2>/dev/null | awk '/inet / && $2 != "127.0.0.1" { print $2; exit }')
+  printf '%s\n' "$ip"
+}
+
+# When oMLX binds the network, print the LAN address and admin URL. Inference
+# needs OMLX_API_KEY; the admin UI needs a login with the same key.
+print_network_url() {
+  [ "$ENGINE" = "omlx" ] || return 0
+  case "$OMLX_HOST" in
+    127.0.0.1|localhost|::1|'') return 0 ;;
+  esac
   ip=$(lan_ip)
   if [ -n "$ip" ]; then
-    printf 'LAN URL: http://%s:%s\n' "$ip" "$PROXY_PORT"
-    if [ "$ENGINE" = "omlx" ]; then
-      printf 'oMLX admin: http://%s:%s/admin (login with OMLX_API_KEY from ~/.rig/rig.env)\n' "$ip" "$PROXY_PORT"
-    fi
-  else
-    printf 'LAN URL: unavailable (no non-loopback IPv4 address)\n'
+    case "$OMLX_ALLOW_UNAUTH_INFERENCE" in
+      1|true|yes) printf 'LAN URL: http://%s:%s (inference open, no key needed)\n' "$ip" "$ENGINE_PORT" ;;
+      *) printf 'LAN URL: http://%s:%s (inference needs OMLX_API_KEY)\n' "$ip" "$ENGINE_PORT" ;;
+    esac
+    printf 'oMLX admin: http://%s:%s/admin (login with OMLX_API_KEY from ~/.rig/rig.env)\n' "$ip" "$ENGINE_PORT"
   fi
 }
 
@@ -243,23 +329,33 @@ start_omlx() {
   if [ -n "$node" ] && [ -f "$DIR/omlx-settings.mjs" ]; then
     "$node" "$DIR/omlx-settings.mjs" || echo "omlx: warning: omlx-settings.mjs failed" >&2
   fi
+  # oMLX has no --allow-unauthenticated-inference flag, so set the value in
+  # ~/.omlx/settings.json before start. Only auth.allow_unauthenticated_inference
+  # changes; a missing file gets a minimal one and oMLX fills in the rest.
+  # Failures do not block the server start.
+  if [ -n "$node" ]; then
+    OMLX_ALLOW_UNAUTH_INFERENCE="$OMLX_ALLOW_UNAUTH_INFERENCE" "$node" -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const file = path.join(process.env.HOME, ".omlx", "settings.json");
+      const value = ["1", "true", "yes"].includes((process.env.OMLX_ALLOW_UNAUTH_INFERENCE || "").toLowerCase());
+      let settings = {};
+      try { settings = JSON.parse(fs.readFileSync(file, "utf8")); } catch {}
+      if (!settings || typeof settings !== "object" || Array.isArray(settings)) settings = {};
+      if (!settings.auth || typeof settings.auth !== "object" || Array.isArray(settings.auth)) settings.auth = {};
+      if (settings.auth.allow_unauthenticated_inference === value) process.exit(0);
+      settings.auth.allow_unauthenticated_inference = value;
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.tmp.${process.pid}`;
+      fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n");
+      fs.renameSync(tmp, file);
+    ' || echo "omlx: warning: could not set auth.allow_unauthenticated_inference in ~/.omlx/settings.json" >&2
+  fi
   # Foreground serve only. `omlx start` goes through brew services or the macOS
   # app, so it must not be used here. OMLX_API_KEY is already exported by
   # load_env_file, so the child inherits it.
   nohup "$bin" serve --host "$OMLX_HOST" --port "$ENGINE_PORT" >>"$OMLX_LOG" 2>&1 &
   echo $! > "$OMLX_PIDFILE"
-}
-
-start_usage_proxy() {
-  node=$(resolve_node)
-  if [ -z "$node" ]; then
-    echo "usage-proxy: node not found" >&2
-    return 1
-  fi
-  # OMLX_API_KEY is already exported by load_env_file, so the proxy inherits it.
-  nohup env USAGE_PROXY_HOST="$PROXY_HOST" USAGE_PROXY_PORT="$PROXY_PORT" USAGE_PROXY_UPSTREAM="$PROXY_UPSTREAM" USAGE_PROXY_ENGINE="$ENGINE" \
-    "$node" "$DIR/usage-proxy.mjs" >>"$PROXY_LOG" 2>&1 &
-  echo $! > "$PROXY_PIDFILE"
 }
 
 check_ollama() {
@@ -272,17 +368,13 @@ check_omlx() {
   case "$code" in 200|503) return 0 ;; *) return 1 ;; esac
 }
 
-check_usage_proxy() {
-  read_pid "$1" >/dev/null || return 1
-  [ -n "$(port_pid "$2")" ]
-}
-
 launch_preload() {
   [ -f "$PRELOAD_SH" ] || return 0
-  # ENGINE must be passed because this script's value can come from the shell
-  # and beat the one in rig.env. Everything else the child inherits, since
-  # load_env_file exports it.
-  set -- ENGINE="$ENGINE"
+  # ENGINE and PROFILE must be passed because this script's values can come
+  # from the shell and beat the ones in rig.env, and PROFILE can also come
+  # from detection. Everything else the child inherits, since load_env_file
+  # exports it.
+  set -- ENGINE="$ENGINE" PROFILE="$PROFILE"
   if [ -n "${OLLAMA_CONTEXT_LENGTH:-}" ]; then
     set -- "$@" OLLAMA_CONTEXT_LENGTH="$OLLAMA_CONTEXT_LENGTH"
   fi
@@ -342,7 +434,7 @@ EOF
       launch_preload
     fi
   done
-  print_lan_url
+  print_network_url
   return 0
 }
 
@@ -431,11 +523,7 @@ EOF
       state=stopped
       pidcol="pid -"
     fi
-    if [ "$name" = "usage-proxy" ]; then
-      url="http://$PROXY_HOST:$port"
-    else
-      url="http://$(engine_host):$port"
-    fi
+    url="http://$(engine_host):$port"
     extra="$untracked"
     if [ "$name" = "$ENGINE" ] && [ "$state" = "running" ]; then
       extra="${extra:+$extra }models $(loaded_model_count)"
@@ -446,7 +534,7 @@ EOF
       printf '%-12s %-8s %-10s %-24s\n' "$name" "$state" "$pidcol" "$url"
     fi
   done
-  print_lan_url
+  print_network_url
   return 0
 }
 

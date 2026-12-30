@@ -1,12 +1,17 @@
 #!/bin/sh
-# One-time setup for the local model stack on a new Mac (ENGINE=ollama or omlx).
+# One-time setup for the local model stack.
 # Idempotent: safe to rerun after a crash or on an existing install.
 # Never touches launchd, cron, login items, or the macOS firewall.
 set -eu
 
-# ENGINE comes from the shell, else the existing rig.env, else ollama. The
-# running stack reads the same file, so a converged rerun targets the same
-# engine install seeded. `set -u` needs the expansion; `:-` keeps a shell value.
+# PROFILE comes from the shell, else the existing rig.env, else detection
+# (Darwin arm64 with >= 96 GiB -> m5-128, less -> m2-32; Linux with
+# 16-48 GiB -> xps-32). ENGINE comes from the shell, else the existing
+# rig.env, else the profile default (omlx for m5-128 and m2-32, none for
+# xps-32). The running stack reads the same file, so a converged rerun
+# targets the same profile and engine. `set -u` needs the expansion; `:-`
+# keeps a shell value.
+PROFILE="${PROFILE:-}"
 ENGINE="${ENGINE:-}"
 
 DEFAULT_MODEL="muse-glimmer-1.5:30b-nvfp4"
@@ -39,25 +44,47 @@ die() {
 
 preflight() {
   os=$(uname -s)
-  [ "$os" = "Darwin" ] || die "macOS is required (found $os)"
   arch=$(uname -m)
-  [ "$arch" = "arm64" ] || die "Apple Silicon (arm64) is required (found $arch)"
+  case "$PROFILE" in
+    m5-128|m2-32)
+      [ "$os" = "Darwin" ] || die "profile $PROFILE requires macOS (found $os)"
+      [ "$arch" = "arm64" ] || die "profile $PROFILE requires Apple Silicon (arm64) (found $arch)"
+      if [ "$ENGINE" = "omlx" ]; then
+        major=$(sw_vers -productVersion | cut -d. -f1)
+        if ! awk -v m="$major" 'BEGIN { exit !(m >= 15) }'; then
+          die "oMLX requires macOS 15+ (found $major)"
+        fi
+      fi
+      ;;
+    xps-32)
+      [ "$os" = "Linux" ] || die "profile xps-32 requires Linux (found $os)"
+      case "$arch" in
+        x86_64|aarch64) ;;
+        *) die "profile xps-32 requires x86_64 or aarch64 (found $arch)" ;;
+      esac
+      if [ "$ENGINE" = "omlx" ]; then
+        die "oMLX requires macOS; profile xps-32 does not support ENGINE=omlx"
+      fi
+      ;;
+    *) die "unknown PROFILE '$PROFILE' (expected m5-128, m2-32, or xps-32)" ;;
+  esac
 
-  if [ "$ENGINE" = "omlx" ]; then
-    major=$(sw_vers -productVersion | cut -d. -f1)
-    if ! awk -v m="$major" 'BEGIN { exit !(m >= 15) }'; then
-      die "oMLX requires macOS 15+ (found $major)"
+  if [ "$ENGINE" = "ollama" ]; then
+    avail_kb=$(df -k "$HOME" | awk 'NR == 2 { print $4 }')
+    if ! awk -v a="$avail_kb" 'BEGIN { exit !(a >= 30 * 1024 * 1024) }'; then
+      warn "less than 30 GiB free on $HOME; the default model needs about 19 GB"
     fi
-    return 0
-  fi
-
-  avail_kb=$(df -k "$HOME" | awk 'NR == 2 { print $4 }')
-  if ! awk -v a="$avail_kb" 'BEGIN { exit !(a >= 30 * 1024 * 1024) }'; then
-    warn "less than 30 GiB free on $HOME; the default model needs about 19 GB"
   fi
 }
 
 install_tools() {
+  if [ "$PROFILE" = "xps-32" ]; then
+    if ! command -v node >/dev/null 2>&1; then
+      die "node is required for the xps-32 profile; install Node.js 20 or newer (https://nodejs.org/ or your distro package manager), then rerun ./install.sh"
+    fi
+    return 0
+  fi
+
   if ! command -v brew >/dev/null 2>&1; then
     if [ -x /opt/homebrew/bin/brew ]; then
       eval "$(/opt/homebrew/bin/brew shellenv)"
@@ -88,6 +115,10 @@ install_tools() {
         die "failed to install ollama with brew"
       fi
     fi
+    return 0
+  fi
+
+  if [ "$ENGINE" != "omlx" ]; then
     return 0
   fi
 
@@ -175,13 +206,61 @@ env_value() {
   ' "$1"
 }
 
+detect_profile() {
+  os=$(uname -s)
+  arch=$(uname -m)
+  if [ "$os" = "Darwin" ] && [ "$arch" = "arm64" ]; then
+    mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+    case $mem_bytes in
+      ''|*[!0-9]*) mem_bytes=0 ;;
+    esac
+    if [ $((mem_bytes / 1073741824)) -ge 96 ]; then
+      printf '%s\n' m5-128
+    else
+      printf '%s\n' m2-32
+    fi
+    return 0
+  fi
+  if [ "$os" = "Linux" ]; then
+    mem_kb=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo 2>/dev/null || echo 0)
+    case $mem_kb in
+      ''|*[!0-9]*) mem_kb=0 ;;
+    esac
+    # 16 GiB = 16777216 KiB, 48 GiB = 50331648 KiB (same bounds as rig).
+    if [ "$mem_kb" -ge 16777216 ] && [ "$mem_kb" -le 50331648 ]; then
+      printf '%s\n' xps-32
+      return 0
+    fi
+  fi
+  printf '%s\n' unknown
+}
+
+resolve_profile() {
+  if [ -z "$PROFILE" ] && [ -f "$ENV_FILE" ]; then
+    PROFILE=$(env_value "$ENV_FILE" PROFILE)
+  fi
+  if [ -z "$PROFILE" ]; then
+    PROFILE=$(detect_profile)
+  fi
+  case "$PROFILE" in
+    m5-128|m2-32|xps-32) ;;
+    *) die "unknown PROFILE '$PROFILE' (expected m5-128, m2-32, or xps-32)" ;;
+  esac
+  export PROFILE
+}
+
 resolve_engine() {
   if [ -z "$ENGINE" ] && [ -f "$ENV_FILE" ]; then
     ENGINE=$(env_value "$ENV_FILE" ENGINE)
   fi
-  ENGINE="${ENGINE:-ollama}"
+  if [ -z "$ENGINE" ]; then
+    case "$PROFILE" in
+      m5-128|m2-32) ENGINE=omlx ;;
+      xps-32) ENGINE="" ;;
+    esac
+  fi
   case "$ENGINE" in
-    ollama|omlx) ;;
+    ''|ollama|omlx) ;;
     *) die "invalid ENGINE '$ENGINE' (expected ollama or omlx)" ;;
   esac
   # Exported so `rig` below sees the same engine without rereading the file.
@@ -224,49 +303,51 @@ set_env_key() {
 configure_env_file() {
   mkdir -p "$RIG_DIR"
   if [ ! -f "$ENV_FILE" ]; then
-    if [ "$ENGINE" = "omlx" ]; then
-      api_key=$(openssl rand -hex 24)
-      printf 'USAGE_PROXY_HOST=0.0.0.0\nENGINE=omlx\nOMLX_PORT=8000\nOMLX_API_KEY=%s\n' "$api_key" > "$ENV_FILE"
+    : > "$ENV_FILE"
+    echo "created $ENV_FILE"
+  fi
+
+  # PROFILE and ENGINE always converge to the resolved values. A shell
+  # PROFILE=... or ENGINE=omlx must not leave a stale value behind, or the
+  # next `rig start` would use the old profile or engine.
+  if [ "$(env_value "$ENV_FILE" PROFILE)" = "$PROFILE" ]; then
+    echo "$ENV_FILE already sets PROFILE=$PROFILE"
+  else
+    set_env_key "$ENV_FILE" PROFILE "$PROFILE"
+    echo "updated $ENV_FILE (PROFILE=$PROFILE)"
+  fi
+  if [ -n "$ENGINE" ]; then
+    if [ "$(env_value "$ENV_FILE" ENGINE)" = "$ENGINE" ]; then
+      echo "$ENV_FILE already sets ENGINE=$ENGINE"
     else
-      printf 'USAGE_PROXY_HOST=0.0.0.0\nENGINE=ollama\nOLLAMA_CONTEXT_LENGTH=131072\nOLLAMA_FLASH_ATTENTION=1\nOLLAMA_KV_CACHE_TYPE=q8_0\n' > "$ENV_FILE"
+      set_env_key "$ENV_FILE" ENGINE "$ENGINE"
+      echo "updated $ENV_FILE (ENGINE=$ENGINE)"
     fi
-    chmod 600 "$ENV_FILE"
-    echo "wrote $ENV_FILE"
-    return 0
   fi
-  if [ "$(env_value "$ENV_FILE" USAGE_PROXY_HOST)" = "0.0.0.0" ]; then
-    echo "$ENV_FILE already sets USAGE_PROXY_HOST=0.0.0.0"
-  else
-    set_env_key "$ENV_FILE" USAGE_PROXY_HOST 0.0.0.0
-    echo "updated $ENV_FILE (USAGE_PROXY_HOST=0.0.0.0)"
-  fi
-  # ENGINE always converges to the resolved engine. A shell ENGINE=omlx must not
-  # leave ENGINE=ollama behind, or the next `rig start` runs Ollama.
-  if [ "$(env_value "$ENV_FILE" ENGINE)" = "$ENGINE" ]; then
-    echo "$ENV_FILE already sets ENGINE=$ENGINE"
-  else
-    set_env_key "$ENV_FILE" ENGINE "$ENGINE"
-    echo "updated $ENV_FILE (ENGINE=$ENGINE)"
-  fi
+
   # Engine-specific defaults, added only when absent so reruns preserve edits.
-  # oMLX gets no OLLAMA_* tuning.
   if [ "$ENGINE" = "omlx" ]; then
-    seed_pairs="OMLX_PORT=8000"
-  else
-    seed_pairs="OLLAMA_CONTEXT_LENGTH=131072 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0"
-  fi
-  for pair in $seed_pairs; do
-    key=${pair%%=*}
-    if ! has_env_key "$ENV_FILE" "$key"; then
-      set_env_key "$ENV_FILE" "$key" "${pair#*=}"
-      echo "updated $ENV_FILE (added $pair)"
+    if ! has_env_key "$ENV_FILE" OMLX_PORT; then
+      set_env_key "$ENV_FILE" OMLX_PORT 8000
+      echo "updated $ENV_FILE (added OMLX_PORT=8000)"
     fi
-  done
-  # oMLX's admin UI is reachable through the proxy at /admin, which needs a
-  # sign-in key. Seed one when absent and keep the file private.
-  if [ "$ENGINE" = "omlx" ] && ! has_env_key "$ENV_FILE" OMLX_API_KEY; then
-    set_env_key "$ENV_FILE" OMLX_API_KEY "$(openssl rand -hex 24)"
-    echo "updated $ENV_FILE (added OMLX_API_KEY)"
+    if ! has_env_key "$ENV_FILE" OMLX_API_KEY; then
+      set_env_key "$ENV_FILE" OMLX_API_KEY "$(openssl rand -hex 24)"
+      echo "updated $ENV_FILE (added OMLX_API_KEY)"
+    fi
+    if [ "$PROFILE" = "m5-128" ] && ! has_env_key "$ENV_FILE" MODELS_OMLX; then
+      set_env_key "$ENV_FILE" MODELS_OMLX "Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX"
+      echo "updated $ENV_FILE (added MODELS_OMLX=Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX)"
+    fi
+  elif [ "$ENGINE" = "ollama" ]; then
+    seed_pairs="OLLAMA_CONTEXT_LENGTH=131072 OLLAMA_FLASH_ATTENTION=1 OLLAMA_KV_CACHE_TYPE=q8_0"
+    for pair in $seed_pairs; do
+      key=${pair%%=*}
+      if ! has_env_key "$ENV_FILE" "$key"; then
+        set_env_key "$ENV_FILE" "$key" "${pair#*=}"
+        echo "updated $ENV_FILE (added $pair)"
+      fi
+    done
   fi
   chmod 600 "$ENV_FILE"
 }
@@ -300,18 +381,19 @@ install_preload() {
   fi
 }
 
-merge_pi_settings() {
-  ext="$REPO_DIR/extensions/rig.ts"
+# Register this repo as a local pi package so Pi discovers extensions/rig.ts
+# through package.json (pi.extensions), instead of a bare extensions entry.
+register_pi_package() {
   settings="$HOME/.pi/agent/settings.json"
   if [ ! -f "$settings" ]; then
-    echo "Pi settings not found. Add \"$ext\" to the \"extensions\" array in $settings"
+    echo "Pi settings not found. Install the package with: pi install $REPO_DIR"
     return 0
   fi
-  node - "$settings" "$ext" <<'NODE'
+  node - "$settings" "$REPO_DIR" <<'NODE'
 const fs = require("node:fs");
 const path = require("node:path");
-const [settingsPath, extPath] = process.argv.slice(2);
-const abs = path.resolve(extPath);
+const [settingsPath, pkgPath] = process.argv.slice(2);
+const abs = path.resolve(pkgPath);
 
 let raw;
 try {
@@ -325,33 +407,43 @@ try {
   settings = JSON.parse(raw);
 } catch (err) {
   console.error(`error: ${settingsPath} is not valid JSON: ${err.message}`);
-  console.error(`Add "${abs}" to the "extensions" array by hand.`);
+  console.error(`Install the package by hand with: pi install ${abs}`);
   process.exit(1);
 }
 if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {
   console.error(`error: ${settingsPath} does not contain a JSON object`);
   process.exit(1);
 }
-if (settings.extensions === undefined) {
-  settings.extensions = [];
+if (settings.packages === undefined) {
+  settings.packages = [];
 }
-if (!Array.isArray(settings.extensions)) {
-  console.error(`error: ${settingsPath} has a non-array "extensions" key`);
+if (!Array.isArray(settings.packages)) {
+  console.error(`error: ${settingsPath} has a non-array "packages" key`);
   process.exit(1);
 }
-const present = settings.extensions.some(
-  (entry) => typeof entry === "string" && path.resolve(entry) === abs,
+// Drop the pre-package bare extension entry, or Pi loads the extension twice.
+if (Array.isArray(settings.extensions)) {
+  const extAbs = path.join(abs, "extensions", "rig.ts");
+  settings.extensions = settings.extensions.filter(
+    (entry) => !(typeof entry === "string" && path.resolve(entry) === extAbs),
+  );
+  if (settings.extensions.length === 0) delete settings.extensions;
+}
+const present = settings.packages.some(
+  (entry) =>
+    (typeof entry === "string" && path.resolve(entry) === abs) ||
+    (entry && typeof entry === "object" && typeof entry.source === "string" && path.resolve(entry.source) === abs),
 );
 if (present) {
-  console.log(`Pi settings already include ${abs}`);
+  console.log(`Pi settings already include the ${abs} package`);
   process.exit(0);
 }
-settings.extensions.push(abs);
+settings.packages.push(abs);
 const stat = fs.statSync(settingsPath);
 const tmp = `${settingsPath}.tmp`;
 fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + "\n", { mode: stat.mode });
 fs.renameSync(tmp, settingsPath);
-console.log(`added ${abs} to ${settingsPath}`);
+console.log(`added ${abs} to ${settingsPath} packages`);
 NODE
 }
 
@@ -374,19 +466,6 @@ resolve_node() {
   printf '%s\n' "$n"
 }
 
-lan_ip() {
-  ip=""
-  for iface in en0 en1; do
-    ip=$(ipconfig getifaddr "$iface" 2>/dev/null || true)
-    if [ -n "$ip" ]; then
-      printf '%s\n' "$ip"
-      return 0
-    fi
-  done
-  ip=$(ifconfig 2>/dev/null | awk '/inet / && $2 != "127.0.0.1" { print $2; exit }')
-  printf '%s\n' "$ip"
-}
-
 ollama_ready() {
   curl -fsS --max-time 2 http://127.0.0.1:11434/api/version >/dev/null 2>&1
 }
@@ -407,53 +486,19 @@ wait_for_model() {
   return 1
 }
 
-resolve_proxy_target() {
-  PROXY_HOST="${USAGE_PROXY_HOST:-$(env_value "$ENV_FILE" USAGE_PROXY_HOST)}"
-  [ -n "$PROXY_HOST" ] || PROXY_HOST=0.0.0.0
-  PROXY_PORT="${USAGE_PROXY_PORT:-$(env_value "$ENV_FILE" USAGE_PROXY_PORT)}"
-  [ -n "$PROXY_PORT" ] || PROXY_PORT=11435
-
-  lan_ip_addr=""
-  if [ "$PROXY_HOST" = "0.0.0.0" ]; then
-    lan_ip_addr=$(lan_ip)
-    if [ -n "$lan_ip_addr" ]; then
-      target_ip=$lan_ip_addr
-    else
-      warn "no non-loopback IPv4 address found; testing through 127.0.0.1"
-      target_ip=127.0.0.1
-    fi
-  else
-    target_ip=$PROXY_HOST
-  fi
-}
-
 print_ready_summary() {
   echo
   echo "$1 stack is ready."
-  if [ "$PROXY_HOST" = "0.0.0.0" ]; then
-    if [ -n "$lan_ip_addr" ]; then
-      echo "LAN native API:  http://$lan_ip_addr:$PROXY_PORT"
-      echo "LAN OpenAI API:  http://$lan_ip_addr:$PROXY_PORT/v1"
-      if [ "$1" = "oMLX" ]; then
-        echo "LAN admin UI:    http://$lan_ip_addr:$PROXY_PORT/admin (login with OMLX_API_KEY in ~/.rig/rig.env)"
-      fi
-      echo "LAN sharing has no auth for inference. Use only on a trusted network."
-    else
-      echo "Proxy is bound to 0.0.0.0 but no LAN IPv4 address was detected."
-    fi
-  else
-    echo "Proxy URL: http://$PROXY_HOST:$PROXY_PORT"
+  echo "Local $1: http://127.0.0.1:$2 (loopback only)"
+  if [ "$1" = "oMLX" ]; then
+    echo "Admin UI:  http://127.0.0.1:$2/admin (login with OMLX_API_KEY in ~/.rig/rig.env)"
   fi
-  echo "Local $1:    http://127.0.0.1:$2 (loopback only)"
   echo
   echo "Commands:"
   echo "  rig start"
   echo "  rig stop"
   echo "  rig restart"
   echo "  rig status"
-  echo
-  echo "macOS firewall: System Settings > Network > Firewall > Options"
-  echo "  Allow incoming connections for: $node_bin"
   echo
   echo "Next: run 'rig status' to see service state."
 }
@@ -507,20 +552,28 @@ process.stdin.on("end", async () => {
   }
 });
 ' )
-  resolve_proxy_target
   if [ -z "$first_model" ]; then
     warn "no llm/vlm models in ~/.omlx/models yet"
-    echo "Recommended (uncensored, ships omlx-settings.json that enables DFlash2):"
-    echo "  uvx --from huggingface_hub hf download jongstra/Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX \\"
-    echo "    --local-dir ~/.omlx/models/Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX"
-    echo "  uvx --from huggingface_hub hf download kaisers/Muse-Glimmer-1.5-30B-DFlash2-MLX-4bit \\"
-    echo "    --local-dir ~/.omlx/models/Muse-Glimmer-1.5-30B-DFlash2-MLX-4bit"
-    echo "Then rerun ./install.sh or rig restart."
+    if [ "$PROFILE" = "m2-32" ]; then
+      warn "the Muse-Glimmer-1.5-30B-Ora-2.5bpw model is deferred; its exact id is TBD on this machine"
+      echo "Add a model via the admin UI, then rerun ./install.sh or rig restart."
+    else
+      echo "Recommended (uncensored, ships omlx-settings.json that enables DFlash2):"
+      echo "  uvx --from huggingface_hub hf download jongstra/Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX \\"
+      echo "    --local-dir ~/.omlx/models/Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX"
+      echo "  uvx --from huggingface_hub hf download kaisers/Muse-Glimmer-1.5-30B-DFlash2-MLX-4bit \\"
+      echo "    --local-dir ~/.omlx/models/Muse-Glimmer-1.5-30B-DFlash2-MLX-4bit"
+      echo "Then rerun ./install.sh or rig restart."
+    fi
   else
-    chat_url="http://$target_ip:$PROXY_PORT/v1/chat/completions"
+    chat_url="http://127.0.0.1:$omlx_port/v1/chat/completions"
     echo "testing chat through $chat_url ($first_model) ..."
     payload=$(printf '{"model":"%s","messages":[{"role":"user","content":"Reply with the single word: ready"}],"stream":false}' "$first_model")
-    if ! reply=$(curl -fsS --max-time 180 "$chat_url" -H 'Content-Type: application/json' -d "$payload"); then
+    if [ -n "$omlx_api_key" ]; then
+      if ! reply=$(curl -fsS --max-time 180 "$chat_url" -H 'Content-Type: application/json' -H "Authorization: Bearer $omlx_api_key" -d "$payload"); then
+        die "chat request to $chat_url failed"
+      fi
+    elif ! reply=$(curl -fsS --max-time 180 "$chat_url" -H 'Content-Type: application/json' -d "$payload"); then
       die "chat request to $chat_url failed"
     fi
     if ! content=$(printf '%s' "$reply" | node -e '
@@ -542,16 +595,27 @@ process.stdin.on("end", () => {
 }
 
 main() {
+  resolve_profile
   resolve_engine
   preflight
   install_tools
   update_repo
 
   link_ctl
-  ensure_path_line
+  if [ "$(uname -s)" = "Darwin" ]; then
+    ensure_path_line
+  fi
   configure_env_file
   install_preload
-  merge_pi_settings
+  register_pi_package
+
+  if [ "$PROFILE" = "xps-32" ]; then
+    echo
+    echo "xps-32 profile detected; engine is TBD (llama/ollama) for this profile."
+    echo "rig linked at $CTL; no engine started."
+    echo "Run 'rig status' to see the profile."
+    exit 0
+  fi
 
   node_bin=$(resolve_node)
   [ -n "$node_bin" ] || die "node binary not found"
@@ -590,9 +654,7 @@ main() {
     exit 1
   fi
 
-  resolve_proxy_target
-
-  chat_url="http://$target_ip:$PROXY_PORT/api/chat"
+  chat_url="http://127.0.0.1:11434/api/chat"
   echo "testing chat through $chat_url ..."
   payload=$(printf '{"model":"%s","messages":[{"role":"user","content":"Reply with the single word: ready"}],"stream":false}' "$DEFAULT_MODEL")
   if ! reply=$(curl -fsS --max-time 180 "$chat_url" -H 'Content-Type: application/json' -d "$payload"); then

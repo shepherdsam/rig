@@ -4,10 +4,11 @@
 # refreshes its expiry. ENGINE comes from the environment or ~/.rig/rig.env.
 set -eu
 
-# Read ENGINE, OLLAMA_CONTEXT_LENGTH, OMLX_PORT, OMLX_API_KEY and MODELS_OMLX
-# from ~/.rig/rig.env when they are not already set in the environment, so
-# a shell value wins over the persisted one. Quote and `export` handling matches
-# rig's load_env_file.
+# Read ENGINE, OLLAMA_CONTEXT_LENGTH, OMLX_PORT, OMLX_API_KEY, PROFILE and
+# MODELS_OMLX from ~/.rig/rig.env when they are not already set in the
+# environment, so a shell value wins over the persisted one. Quote and
+# `export` handling matches rig's load_env_file. PROFILE and MODELS_OMLX are
+# read only when unset (+x test), so a set-but-empty MODELS_OMLX="" stays empty.
 ENV_FILE="$HOME/.rig/rig.env"
 if [ -f "$ENV_FILE" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
@@ -29,7 +30,8 @@ if [ -f "$ENV_FILE" ]; then
       OLLAMA_CONTEXT_LENGTH) [ -n "${OLLAMA_CONTEXT_LENGTH:-}" ] || OLLAMA_CONTEXT_LENGTH=$val ;;
       OMLX_PORT) [ -n "${OMLX_PORT:-}" ] || OMLX_PORT=$val ;;
       OMLX_API_KEY) [ -n "${OMLX_API_KEY:-}" ] || OMLX_API_KEY=$val ;;
-      MODELS_OMLX) [ -n "${MODELS_OMLX:-}" ] || MODELS_OMLX=$val ;;
+      PROFILE) [ -z "${PROFILE+x}" ] && PROFILE=$val ;;
+      MODELS_OMLX) [ -z "${MODELS_OMLX+x}" ] && MODELS_OMLX=$val ;;
     esac
   done < "$ENV_FILE"
 fi
@@ -45,8 +47,14 @@ esac
 if [ "$ENGINE" = "omlx" ]; then
   HOST="http://127.0.0.1:${OMLX_PORT:-8000}"
   # Empty MODELS_OMLX means "load nothing here": pinned models already auto-load
-  # from ~/.omlx/settings.json. Only an unset value gets the default.
-  MODELS_OMLX="${MODELS_OMLX-Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX}"
+  # from ~/.omlx/settings.json. Only an unset value gets a profile default.
+  # m5-128 loads the Glimmer Q4 build; every other profile loads nothing here.
+  if [ -z "${MODELS_OMLX+x}" ]; then
+    case "${PROFILE:-unknown}" in
+      m5-128) MODELS_OMLX="Muse-Glimmer-1.5-30B-Uncensored-QAD-Q4-MLX" ;;
+      *) MODELS_OMLX="" ;;
+    esac
+  fi
 
   i=0
   while :; do
