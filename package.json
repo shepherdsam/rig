@@ -1,0 +1,25 @@
+{
+  "name": "@shepherdsam/rig",
+  "version": "1.0.0",
+  "description": "Local model stack for Pi: rig CLI, profile detection, and a Pi extension that discovers oMLX and Ollama models from the running server.",
+  "keywords": [
+    "pi-package",
+    "omlx",
+    "ollama",
+    "local-models"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git@github.com:shepherdsam/rig.git"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/rig.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}

@@ -43,8 +43,6 @@ const PROVIDER_ID = "ollama";
 const OMLX_PROVIDER_ID = "omlx";
 const OLLAMA_URL = "http://127.0.0.1:11434";
 const OMLX_URL = "http://127.0.0.1:8000";
-/** Usage-tracking proxy, when running in the user's terminal. It logs token counts and forwards to the engine. */
-const USAGE_PROXY_URL = "http://127.0.0.1:11435";
 
 type DetectedEngine = {
   providerId: string;
@@ -98,9 +96,8 @@ type Probe = (baseUrl: string, signal: AbortSignal) => Promise<boolean>;
 
 /**
  * Detect the engine in order: `OMLX_BASE_URL` and `OLLAMA_BASE_URL` as given
- * with no probe, then the proxy as oMLX, the proxy as Ollama, direct oMLX, and
- * direct Ollama. Nothing answering means Ollama on the direct port with an
- * empty catalog, as before.
+ * with no probe, then direct oMLX and direct Ollama. Nothing answering means
+ * Ollama on the direct port with an empty catalog, as before.
  */
 async function detectEngine(signal: AbortSignal): Promise<DetectedEngine> {
   const omlxOverride = process.env.OMLX_BASE_URL?.trim();
@@ -109,8 +106,6 @@ async function detectEngine(signal: AbortSignal): Promise<DetectedEngine> {
   if (ollamaOverride) return engineFor(PROVIDER_ID, normalizeBaseUrl(ollamaOverride));
 
   const candidates: { providerId: string; baseUrl: string; probe: Probe }[] = [
-    { providerId: OMLX_PROVIDER_ID, baseUrl: USAGE_PROXY_URL, probe: probeOmlx },
-    { providerId: PROVIDER_ID, baseUrl: USAGE_PROXY_URL, probe: probeOllama },
     { providerId: OMLX_PROVIDER_ID, baseUrl: OMLX_URL, probe: probeOmlx },
     { providerId: PROVIDER_ID, baseUrl: OLLAMA_URL, probe: probeOllama },
   ];
@@ -275,7 +270,9 @@ type OmlxStatusModel = {
   loaded?: boolean;
   is_helper?: boolean;
   is_hidden?: boolean;
+  model_type?: string | null;
   max_context_window?: number;
+  max_tokens?: number;
   reasoning_levels?: unknown;
 };
 
@@ -305,6 +302,11 @@ function thinkingLevelMapForOmlx(levels: unknown): ThinkingLevelMap {
   return map;
 }
 
+/** `/v1/models` type, with the status entry as a fallback when the list entry omits one. */
+function effectiveOmlxType(entry: OmlxModelEntry, statusModel: OmlxStatusModel | undefined): string | null | undefined {
+  return entry.model_type ?? statusModel?.model_type;
+}
+
 function toOmlxModelConfig(entry: OmlxModelEntry, statusModel: OmlxStatusModel | undefined): ProviderModelConfig {
   const levels = Array.isArray(statusModel?.reasoning_levels)
     ? statusModel.reasoning_levels.filter((value): value is string => typeof value === "string")
@@ -312,23 +314,25 @@ function toOmlxModelConfig(entry: OmlxModelEntry, statusModel: OmlxStatusModel |
   const reasoning = levels.length > 0;
   const contextWindow =
     positiveNumber(statusModel?.max_context_window) ?? positiveNumber(entry.max_model_len) ?? FALLBACK_CONTEXT_WINDOW;
+  // maxTokens is the output cap, not the context window.
+  const maxTokens = positiveNumber(statusModel?.max_tokens) ?? Math.min(contextWindow, FALLBACK_CONTEXT_WINDOW);
   return {
     type: "chat",
     id: entry.id,
     name: entry.id,
-    input: entry.model_type === "vlm" ? ["text", "image"] : ["text"],
+    input: effectiveOmlxType(entry, statusModel) === "vlm" ? ["text", "image"] : ["text"],
     cost: COST,
     reasoning,
     ...(reasoning && { thinkingLevelMap: thinkingLevelMapForOmlx(statusModel?.reasoning_levels) }),
     contextWindow,
-    maxTokens: contextWindow,
+    maxTokens,
     compat: openAiCompat(reasoning),
   };
 }
 
 /** DFlash drafters (`is_helper`) and hidden models cannot serve chat, and only llm/vlm can. */
 function isChatModel(entry: OmlxModelEntry, statusModel: OmlxStatusModel | undefined): boolean {
-  const type = entry.model_type;
+  const type = effectiveOmlxType(entry, statusModel);
   if (type != null && type !== "llm" && type !== "vlm") return false;
   return statusModel?.is_helper !== true && statusModel?.is_hidden !== true;
 }
